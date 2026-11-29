@@ -1,6 +1,6 @@
 ---
 name: ketrics-app
-description: Scaffolds and builds Ketrics tenant applications with backend handlers, frontend React UI, and platform SDK integrations. Use when creating a new Ketrics app, adding backend handlers, organizing or refactoring the backend into domain-oriented files (splitting a monolithic index.ts), setting up database connections, DocumentDB storage, Excel exports, PDF generation, AI chat, Volume file storage, messaging, comments, environment variables, shared configuration parameters, the in-app user guide ("guía de uso") every app ships behind an ⓘ header button, or deploying to the Ketrics platform.
+description: Scaffolds and builds Ketrics tenant applications with backend handlers, frontend React UI, and platform SDK integrations. Use when creating a new Ketrics app, adding backend handlers, organizing or refactoring the backend into domain-oriented files (splitting a monolithic index.ts), setting up database connections, DocumentDB storage, Excel exports, PDF generation, AI chat, Volume file storage, messaging, comments, environment variables, shared configuration parameters, agent tools that Ketrics Agent ("Ask Ketrics") calls to answer questions (`agentTools`, read-only data functions, "MCP-style" tools), the in-app user guide ("guía de uso") every app ships behind an ⓘ header button, or deploying to the Ketrics platform.
 ---
 
 # Ketrics Application Builder
@@ -455,6 +455,19 @@ Failures **throw** typed errors (`ketrics.<Module>.NotFoundError`, ...), never r
 Handlers run in a sandbox: **30 s per call, no `require`, `process`, `fetch` or `eval`** — use
 `ketrics.http`, and a background job for longer work. `ketrics.http` refuses private addresses.
 
+### Agent tools (Ketrics Agent)
+
+An app can publish **read-only agent tools** that Ketrics Agent, the "Ask Ketrics" chat of the
+tenant portal, calls to answer users' questions with the app's data. Declare each tool in
+`agentTools` of `ketrics.config.json` (`name`, `handler`, `title`, `shortDescription`,
+`description`, `action`, `readOnly: true`, `inputSchema`). Export a handler that returns
+`{ rows, columns? }` and is typed `AgentToolHandler` (`@ketrics/sdk-backend` >= 0.25.0; CLI >=
+0.17.0). The platform runs it as the chatting user, only for users holding the tool's `action`,
+and stores the rows. The model sees a 10-row sample and computes totals over the stored rows.
+Keep `requirePermission(...)` and input validation in the handler: the export is also callable
+directly. A tenant administrator installs each tool in Settings → Ketrics Agent. Full guide,
+rules and checklist: [AGENT_TOOLS.md](AGENT_TOOLS.md).
+
 ## Common patterns
 
 ### Permission checking
@@ -578,6 +591,7 @@ const items = result.items.filter((item) => {
 
 - **Backend SDK reference**: See [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md) for complete API docs and all handler patterns
 - **Frontend patterns**: See [FRONTEND_REFERENCE.md](FRONTEND_REFERENCE.md) for the service layer, auth manager, mock handlers, and type definitions
+- **Agent tools**: See [AGENT_TOOLS.md](AGENT_TOOLS.md) to publish read-only tools for Ketrics Agent ("Ask Ketrics")
 - **Config and deployment**: See [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md) for ketrics.config.json schema, GitHub Actions workflow, and environment setup
 
 ## Checklist for new apps
@@ -616,6 +630,8 @@ const items = result.items.filter((item) => {
 - [ ] Browser uploads: getUploadUrl returns generateUploadUrl's headers as uploadHeaders; the
       frontend PUTs with exactly those headers and checks response.ok; the processing handler
       only accepts keys under the user's own prefix
+- [ ] If users will ask questions about the app's data: read-only agentTools per AGENT_TOOLS.md
+      (handler listed in functions, requirePermission + input validation, plain cell values)
 - [ ] Set up GitHub Actions deploy workflow — CLI pinned (@^0.15), node-version 24, .npmrc with
       engine-strict=true
 - [ ] Configure environment variables in Ketrics dashboard
