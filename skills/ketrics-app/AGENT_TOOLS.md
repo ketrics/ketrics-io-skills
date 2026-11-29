@@ -11,7 +11,8 @@ download them to Excel.
 Requirements:
 
 - `@ketrics/sdk-backend` **>= 0.25.0** for the `AgentToolResult`, `AgentToolHandler` and
-  `AgentToolColumn` types and `ketrics.requestor.viaAgent` / `agentTool`.
+  `AgentToolColumn` types and `ketrics.requestor.viaAgent` / `agentTool`, and **>= 0.26.0** for
+  `sources` (the links shown under the answer, see [Sources](#sources-where-the-answer-came-from)).
 - `@ketrics/ketrics-cli` **>= 0.17.0** (`@^0.17` in CI). It validates `agentTools` with the same
   rules as the platform before it uploads anything. The deployment repeats the check.
 - The app must be **tenant-owned**. Marketplace apps can't publish tools yet.
@@ -206,6 +207,40 @@ to repeat the call, and the user gets an apology. So fix the model's input throu
 calling you and explains to the model when the input doesn't match. Keep queries fast: a tool
 that takes too long is stopped, and the model is asked to try a narrower input.
 
+### Sources: where the answer came from
+
+Under every answer, Ketrics Agent lists numbered **sources**, and the model may cite them as `[1]`,
+`[2]` in its text. The platform builds this list itself, so the model can't invent a source:
+
+- **Always shown:** your application's name, the tool's `title`, the inputs it was called with,
+  and the number of rows.
+- **Sites contacted (automatic):** the websites your handler reached through `ketrics.http`
+  during the call, including through apps it invokes with `ketrics.Applications`. Only the
+  origin is shown (`https://www.sii.cl`), never the path or query string.
+- **Links you declare (optional):** return `sources` next to `rows` to give users titled links to
+  the pages the data came from. They also appear on a "Sources" sheet of the Excel export.
+
+```typescript
+const page = "https://www.sii.cl/valores_y_fechas/uf/uf2026.htm";
+return {
+  columns: [/* ... */],
+  rows: [/* ... */],
+  sources: [{ title: "SII – Valores UF 2026", url: page }],
+};
+```
+
+| Rule | Detail |
+|---|---|
+| Count | At most 10 per result |
+| `url` | An absolute `https:` or `http:` URL, at most 2,048 characters. **No user name or password** in it, no spaces, no control or hidden characters. It's stored in its normalised form |
+| `title` | Optional, at most 200 characters, no control or hidden characters. Without it the portal shows the host name |
+| Breaking a rule | The call fails with `AGENT_TOOL_RESULT_INVALID`, like any other bad result |
+
+Point `url` at a page a person can open (the table on the SII site, a report page in your app),
+not at the API endpoint you called. **Never put a token, API key or signature in a source URL or
+its query string**: users see and click these links. If the data came from an API with no page,
+leave `sources` out; the site still shows under "Sites contacted".
+
 ### Security: the handler is still a normal function
 
 - When Ketrics Agent calls the tool, it has already checked the user holds the tool's `action` and
@@ -243,8 +278,13 @@ that takes too long is stopped, and the model is asked to try a narrower input.
   an invalid input and a user without the action. Check the rows follow the rules above.
 - Then ask Ketrics Agent a question in the tenant portal. Check that it picks your tool, passes
   sensible input, and that the table and the Excel download match what the app shows.
+- Under the answer, check the sources: your app and tool with the right inputs and row count,
+  your declared links (if any) and the sites the handler contacted.
 - If the agent doesn't pick the tool, improve `shortDescription` (what data, which questions).
   If it passes the wrong input, improve `description` and the property `description`s.
+- Tenants can let users pick other models (Claude Haiku, MiniMax, Qwen, ...). Smaller models lean
+  harder on clear descriptions and `enum`/`format` in the schema, so test with the cheapest
+  model your tenant allows, not only the default.
 
 ## Checklist
 
@@ -258,6 +298,8 @@ that takes too long is stopped, and the model is asked to try a narrower input.
 - [ ] Handler calls requirePermission(...) and validates its input itself
 - [ ] Rows hold only string / finite number / boolean / null; Dates -> ISO strings, numeric strings -> Number
 - [ ] Same row-level filtering as the app's UI; no secrets or internal ids
-- [ ] @ketrics/sdk-backend >= 0.25.0; CLI >= 0.17.0 (@^0.17 in CI)
+- [ ] Data read from a public page or report: `sources` returns a titled link to it (sdk-backend >= 0.26.0),
+      with no token, key or credentials in the URL
+- [ ] @ketrics/sdk-backend >= 0.25.0 (>= 0.26.0 with sources); CLI >= 0.17.0 (@^0.17 in CI)
 - [ ] After deploy: configSync.counts.agentTools is right; an administrator installed the tools
 ```
