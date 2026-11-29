@@ -1,0 +1,263 @@
+# Agent Tools (Ketrics Agent)
+
+An application can publish **agent tools**: read-only backend functions that **Ketrics Agent**
+(the "Ask Ketrics" chat drawer of the tenant portal) calls to answer a user's questions. You
+declare each tool in `agentTools` of `ketrics.config.json` and export a handler that returns
+rows. The platform runs the handler **as the chatting user**, stores the rows as a result set,
+and shows the model only the columns, the row count and a sample of at most 10 rows. Totals,
+filters and groupings are worked out by the platform over the stored rows, and the user can
+download them to Excel.
+
+Requirements:
+
+- `@ketrics/sdk-backend` **>= 0.25.0** for the `AgentToolResult`, `AgentToolHandler` and
+  `AgentToolColumn` types and `ketrics.requestor.viaAgent` / `agentTool`.
+- `@ketrics/ketrics-cli` **>= 0.17.0** (`@^0.17` in CI). It validates `agentTools` with the same
+  rules as the platform before it uploads anything. The deployment repeats the check.
+- The app must be **tenant-owned**. Marketplace apps can't publish tools yet.
+
+## When to add one
+
+Add a tool when users would ask a question the app's data answers, such as "which invoices fall
+due this week?", "top 10 customers by sales this quarter" or "orders still open for Acme".
+
+- **Read only.** A tool never creates, changes, deletes, sends or exports anything, and
+  `readOnly` must be `true`. A tool with `readOnly: false` still deploys, but it can't be
+  installed (`AGENT_TOOL_WRITE_PHASE_2`). The platform can't check what the code does, so
+  `readOnly` is your promise: keep the handler free of writes.
+- **One question per tool, with parameters.** Design `invoices_due(from, to, status?)`, not
+  `get_all_invoices()`. The model picks a tool by its description and fills in the input.
+- **Return the raw rows, not a summary.** Return one row per invoice or order, with the columns
+  a user would filter on. The platform sums, groups and sorts them; don't pre-aggregate unless
+  the question itself is an aggregate.
+- **Reuse your existing queries.** A tool handler is usually a thin wrapper around the query an
+  existing list handler already runs.
+
+## 1. Declare it in `ketrics.config.json`
+
+```json
+{
+  "actions": [
+    { "code": "read", "description": "View invoices and reports" },
+    { "code": "write", "description": "Create and modify invoices" },
+    { "code": "export", "description": "Export to Excel" }
+  ],
+  "functions": ["getPermissions", "listInvoices", "agentInvoicesDue"],
+  "agentTools": [
+    {
+      "name": "invoices_due",
+      "handler": "agentInvoicesDue",
+      "title": "Invoices due",
+      "shortDescription": "Supplier invoices that fall due in a date range, optionally by status.",
+      "description": "Returns one row per supplier invoice whose due date is between `from` and `to` (both inclusive). Columns: supplier, invoice number, due date, amount (EUR) and status. Use it for questions about payments that are due, overdue or coming up. For 'this week', pass Monday to Sunday of the current week.",
+      "action": "read",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "from": { "type": "string", "format": "date", "description": "First due date, YYYY-MM-DD" },
+          "to": { "type": "string", "format": "date", "description": "Last due date, YYYY-MM-DD" },
+          "status": {
+            "type": "string",
+            "enum": ["open", "paid", "overdue"],
+            "description": "Only invoices in this status. Omit for every status."
+          }
+        },
+        "required": ["from", "to"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
+```
+
+### Field rules
+
+Unknown fields are refused, and so are hidden characters in any text.
+
+| Field | Rule |
+|---|---|
+| `name` | `^[a-z][a-z0-9_]{2,63}$`, unique in the app. Users see it, so make it describe the data (`invoices_due`, not `tool1`) |
+| `handler` | The exported backend function to run, as a JavaScript identifier of at most 128 characters. It can't start with `_`, so background handlers can't be tools. List it in `functions` and re-export it from `src/index.ts` |
+| `title` | 1-80 characters, shown to the tenant administrator and in the chat |
+| `shortDescription` | 1-200 characters. The model sees this line in its tool catalogue and chooses tools by it, so say **what data** it returns and **for which questions** |
+| `description` | 1-2,000 characters, read by the model when it decides how to call the tool. Name the columns, units and currency, what each input means, inclusive or exclusive bounds, and how to turn phrases like "this week" into inputs |
+| `action` | One of the app's `actions`. A user sees and can use the tool only if one of their application roles grants this action. Use `read` for normal queries, or a narrower capability for sensitive data |
+| `readOnly` | Required boolean. Only `true` tools can be installed |
+| `inputSchema` | JSON Schema; see below |
+
+At most **25** tools per app.
+
+### `inputSchema` rules
+
+- The root is `{ "type": "object", "properties": {...}, "additionalProperties": false }`. Use
+  `{ "type": "object", "properties": {}, "additionalProperties": false }` for a tool with no input.
+- Allowed keywords: `type`, `properties`, `required`, `additionalProperties`, `description`,
+  `enum`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `format`, `items`,
+  `minItems`, `maxItems`, `default`. Others (`oneOf`, `$ref`, `const`, ...) fail validation.
+- `format` is only `date` or `date-time`.
+- Limits: 8,192 bytes serialised, depth 4, 30 properties in total. Property names match
+  `^[A-Za-z_][A-Za-z0-9_]{0,63}$`.
+- `pattern`: at most 256 characters, with no backreferences, lookarounds, or quantified groups
+  that contain a quantifier. The platform does **not** enforce it before calling you, so check
+  the value yourself.
+- Give every property a `description`, and prefer `enum` for fixed choices: the model fills the
+  input from these.
+
+## 2. Write the handler
+
+The handler is called as `handler(input)` and returns `{ rows, columns? }`.
+
+```typescript
+// src/agent-tools.ts
+import type { AgentToolHandler, AgentToolResult } from "@ketrics/sdk-backend";
+import { requirePermission } from "./permissions";
+
+interface InvoicesDueInput {
+  from: string;
+  to: string;
+  status?: "open" | "paid" | "overdue";
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const STATUSES = new Set(["open", "paid", "overdue"]);
+
+export const agentInvoicesDue: AgentToolHandler<InvoicesDueInput> = async (input): Promise<AgentToolResult> => {
+  // Same guard as any handler: anyone with the app can call this export directly.
+  requirePermission("read");
+
+  // Validate input yourself (direct calls skip the platform's schema check).
+  const from = String(input?.from ?? "");
+  const to = String(input?.to ?? "");
+  if (!ISO_DATE.test(from) || !ISO_DATE.test(to) || from > to) {
+    throw new Error("from and to must be dates (YYYY-MM-DD) with from <= to");
+  }
+  const status = input?.status;
+  if (status !== undefined && !STATUSES.has(status)) {
+    throw new Error("status must be open, paid or overdue");
+  }
+
+  const db = await ketrics.Database.connect(ketrics.environment["MAIN_DB_CONNECTION"]);
+  try {
+    const result = await db.query<{
+      supplier: string;
+      number: string;
+      due_date: string | Date;
+      amount: string | number;
+      status: string;
+    }>(
+      `SELECT supplier, number, due_date, amount, status
+         FROM invoices
+        WHERE due_date BETWEEN $1 AND $2
+          AND ($3::text IS NULL OR status = $3)
+        ORDER BY due_date, supplier
+        LIMIT 20000`,
+      [from, to, status ?? null],
+    );
+
+    return {
+      columns: [
+        { key: "supplier", label: "Supplier", type: "string" },
+        { key: "number", label: "Invoice", type: "string" },
+        { key: "due", label: "Due date", type: "date" },
+        { key: "amount", label: "Amount (EUR)", type: "number" },
+        { key: "status", label: "Status", type: "string" },
+      ],
+      rows: result.rows.map((r) => ({
+        supplier: r.supplier,
+        number: r.number,
+        due: toIsoDate(r.due_date),
+        amount: Number(r.amount),
+        status: r.status,
+      })),
+    };
+  } finally {
+    await db.close();
+  }
+};
+
+function toIsoDate(value: string | Date): string {
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+}
+```
+
+```typescript
+// src/index.ts
+export { agentInvoicesDue } from "./agent-tools";
+```
+
+### What the result must look like
+
+| Rule | Detail |
+|---|---|
+| Shape | `{ rows: [...] }`, with optional `columns: [{ key, label?, type? }]` |
+| Cell values | `string`, `number` (finite), `boolean` or `null` only. **Convert `Date` objects to ISO strings, and SQL `numeric`/`bigint` strings to `Number`**, or the call fails or the column becomes text |
+| Column types | `string`, `number`, `boolean`, `date` (`YYYY-MM-DD`), `datetime` (ISO 8601). When you leave `type` out, it's inferred from the first 100 rows. Declare it when it matters for sums and date filters |
+| Declared columns | When you pass `columns`, each row may use only those keys (missing keys become `null`). Keys are unique |
+| Limits | 20,000 rows (extra rows are cut and the result is marked truncated), 50 columns, 2,000 characters per cell, 5 MB in total |
+
+If the result breaks any rule other than the row limit, the call fails with
+`AGENT_TOOL_RESULT_INVALID`, and the model is told the tool failed.
+
+Return an empty `rows: []` for "nothing found", not an error. Throw only for bad input or a real
+failure. **The model never sees your error message**: it's told only that the tool failed and not
+to repeat the call, and the user gets an apology. So fix the model's input through
+`inputSchema` (`enum`, `minimum`, `format`, `required`), which the platform checks before
+calling you and explains to the model when the input doesn't match. Keep queries fast: a tool
+that takes too long is stopped, and the model is asked to try a narrower input.
+
+### Security: the handler is still a normal function
+
+- When Ketrics Agent calls the tool, it has already checked the user holds the tool's `action` and
+  validated the input against `inputSchema` (except `pattern`). It runs as the chatting user, so
+  `ketrics.requestor` is that user, with their own application permissions.
+- **But the export is also callable directly** by any user of the app with any payload. Always
+  call `requirePermission(...)` and validate input inside the handler, as for every other handler.
+- `ketrics.requestor.viaAgent` (true) and `ketrics.requestor.agentTool` (the tool's `name`) tell
+  you the call came from the agent. Use them for logging only, never for access decisions: a
+  direct call simply doesn't set them.
+- Apply the same row-level rules as the app's UI (ownership, department, ...). The agent should
+  never show a user rows the app itself would hide from them.
+- Return only the columns the question needs, and no secrets or internal ids the user wouldn't
+  see in the app.
+
+## 3. Deploy and activate
+
+1. Deploy as usual (`ketrics deploy`). The CLI validates `agentTools` first. After the deploy,
+   the deployment's `configSync.counts.agentTools` holds the number of tools stored.
+2. A **tenant administrator** installs each tool under **Settings → Ketrics Agent** in the tenant
+   portal. A new tool is never installed automatically.
+3. **When you change a tool:** any change to a tool's declaration (description, schema, action,
+   handler, ...) changes its hash. For tenant-owned apps the change is approved automatically by
+   default (the per-app "auto-approve changes" switch). With that switch off, the tool stops
+   until an administrator approves it again. Changing only the handler's code doesn't change the
+   hash.
+4. Users need `ketricsAgent:UseAgent` (administrators have it; existing tenants add it to the
+   member role) **and** the tool's `action` on the app through an application role.
+5. Ketrics Agent must be enabled for the tenant, which Ketrics does per tenant during the test
+   phase, and the administrator must have accepted the notice and set a budget.
+
+## 4. Test it
+
+- Call the handler like any other function from the app's frontend or a test, with a valid input,
+  an invalid input and a user without the action. Check the rows follow the rules above.
+- Then ask Ketrics Agent a question in the tenant portal. Check that it picks your tool, passes
+  sensible input, and that the table and the Excel download match what the app shows.
+- If the agent doesn't pick the tool, improve `shortDescription` (what data, which questions).
+  If it passes the wrong input, improve `description` and the property `description`s.
+
+## Checklist
+
+```
+- [ ] Tool is read only (no writes, sends, exports) and declares "readOnly": true
+- [ ] name is lowercase_with_underscores and describes the data
+- [ ] handler is exported from src/index.ts, listed in functions, and does not start with _
+- [ ] action is a declared capability; users who may see this data hold it through a role
+- [ ] shortDescription says what data and for which questions; description names columns, units, input meaning
+- [ ] inputSchema: root object, additionalProperties false, every property described, only allowed keywords
+- [ ] Handler calls requirePermission(...) and validates its input itself
+- [ ] Rows hold only string / finite number / boolean / null; Dates -> ISO strings, numeric strings -> Number
+- [ ] Same row-level filtering as the app's UI; no secrets or internal ids
+- [ ] @ketrics/sdk-backend >= 0.25.0; CLI >= 0.17.0 (@^0.17 in CI)
+- [ ] After deploy: configSync.counts.agentTools is right; an administrator installed the tools
+```

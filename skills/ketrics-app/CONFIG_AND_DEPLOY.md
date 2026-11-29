@@ -94,6 +94,7 @@ The `documentdb`, `volume`, `parameter` and `connection` entries above declare n
 | `functions` | No | Handler function names. SHOULD match the exports in `backend/src/index.ts`. Stored as metadata |
 | `roles` | No | Application roles to create, as `{ code, name, description?, actions }`. Every action listed must be declared in `actions`. Max 20 |
 | `environment` | No | Env vars the app needs, as `{ name, description }`. Missing ones are created (empty) on deploy. Max 50 |
+| `agentTools` | No | Read-only tools for Ketrics Agent ("Ask Ketrics"), at most 25: `{ name, handler, title, shortDescription, description, action, readOnly, inputSchema }`. Validated by the CLI (>= 0.17.0) and on deploy. A tenant administrator installs them. See [AGENT_TOOLS.md](AGENT_TOOLS.md) |
 | `menu`, `submenu` | No | Launcher placement, 1-50 characters each. **Seeded, not synced**: applied only while the application has no value, so a tenant admin's categorisation survives every redeploy |
 | `entry` | Yes | Path to the built backend bundle (relative to `backend/`) |
 | `include` | Yes | Glob patterns for files to include in deployment (at least one; the CLI rejects a config without it) |
@@ -642,9 +643,9 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| `@ketrics/sdk-backend` | 0.20.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0 |
+| `@ketrics/sdk-backend` | 0.20.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0 |
 | `@ketrics/sdk-frontend` | ^0.5.0 | Frontend auth manager (dependency) |
-| `@ketrics/ketrics-cli` | `^0.15` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0 |
+| `@ketrics/ketrics-cli` | `^0.15` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them) |
 
 ## Deployment checklist
 
