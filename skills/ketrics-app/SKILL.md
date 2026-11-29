@@ -465,7 +465,9 @@ tenant portal, calls to answer users' questions with the app's data. Declare eac
 0.17.0). The platform runs it as the chatting user, only for users holding the tool's `action`,
 and stores the rows. The model sees a 10-row sample and computes totals over the stored rows.
 Keep `requirePermission(...)` and input validation in the handler: the export is also callable
-directly. A tenant administrator installs each tool in Settings → Ketrics Agent. Full guide,
+directly. Each answer lists its sources (app, tool, inputs, rows, sites the handler contacted
+through `ketrics.http`); return `sources: [{ title?, url }]` to add titled links to the pages the
+data came from (sdk-backend >= 0.26.0). A tenant administrator installs each tool in Settings → Ketrics Agent. Full guide,
 rules and checklist: [AGENT_TOOLS.md](AGENT_TOOLS.md).
 
 ## Common patterns
