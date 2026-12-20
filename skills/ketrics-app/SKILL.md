@@ -14,7 +14,7 @@ A Ketrics app has two parts:
 1. **Backend** (`backend/src/`): TypeScript handler functions organized across **domain-oriented files**, with `index.ts` acting as a thin re-export entry point. Uses the global `ketrics` object (typed by `@ketrics/sdk-backend`) with no imports needed. esbuild bundles the whole tree into a single `dist/index.js`. See [Backend file organization](#backend-file-organization) for the splitting pattern — apply it from day one rather than waiting for the file to grow.
 2. **Frontend** (`frontend/src/`): React app (Vite + TypeScript) embedded as an iframe. Uses `@ketrics/sdk-frontend` for auth. Calls backend handlers via a service layer.
 
-A `ketrics.config.json` at the project root declares the app name, runtime, entry point, the capabilities the app enforces (`actions`), the roles that grant them (`roles`), its handler names (`functions`), environment variables, resources, and optional data `scopes` that let a role reach only some values of a shared parameter.
+A `ketrics.config.json` at the project root declares the app name, runtime, entry point, the capabilities the app enforces (`actions`), the roles that grant them (`roles`), its handler names (`functions`), environment variables, resources, and optional data `scopes` that let a role reach only some values of a shared parameter. The app checks those scopes with `requestor.can()` before each data access; the platform does not enforce them.
 
 ## Project structure
 

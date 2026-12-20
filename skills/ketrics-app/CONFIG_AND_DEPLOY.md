@@ -59,6 +59,10 @@ The config file at the project root declares the application to the Ketrics plat
       {
         "code": "billing-config",
         "description": "Shared, non-secret JSON configuration this app reads"
+      },
+      {
+        "code": "companies",
+        "description": "Company codes and names a role may be limited to (data scope source)"
       }
     ],
     "connection": [
@@ -69,14 +73,14 @@ The config file at the project root declares the application to the Ketrics plat
     ]
   },
   "scopes": [
-    { "code": "company", "name": "Company", "description": "Company whose billing settings a role may use", "values": { "parameter": "billing-config" } }
+    { "code": "company", "name": "Company", "description": "Company whose data a role may read", "values": { "parameter": "companies" } }
   ]
 }
 ```
 
 The `documentdb`, `volume`, `parameter` and `connection` entries above declare no
 `environmentVariable`: their names are **derived** (`APP_DATA_DOCDB`, `EXPORTS_VOLUME`,
-`BILLING_CONFIG_PARAMETER`, `MAIN_DB_CONNECTION`). The `secret` entry names one explicitly, so
+`BILLING_CONFIG_PARAMETER`, `COMPANIES_PARAMETER`, `MAIN_DB_CONNECTION`). The `secret` entry names one explicitly, so
 `STRIPE_API_KEY` must also appear in `environment`. Both forms are valid — see
 [Resource declarations](#resource-declarations--never-hardcode-resource-codes).
 
@@ -394,7 +398,7 @@ entry; if it is a plain value the app just needs, it is an `environment` entry.*
 
 ### Data scopes
 
-A data scope lets an administrator give a role a subset of the values of a shared parameter, for example some companies out of several. Declare the parameter under `resources`, then point each scope at it through `values.parameter`:
+A data scope lets an administrator give a role a subset of the values of a shared parameter, for example some companies out of several. The platform stores that choice and delivers it to the application, but it is advisory: the platform does not enforce it, so the application must check every data access with `ketrics.requestor.can()`. Declare the parameter under `resources`, then point each scope at it through `values.parameter`:
 
 ```json
 "resources": { "parameter": [{ "code": "companies" }] },
@@ -408,6 +412,14 @@ A data scope lets an administrator give a role a subset of the values of a share
 ]
 ```
 
+The source parameter's value must be a flat JSON object that maps each key to a label:
+
+```json
+{ "ACME": "Acme Ltd", "BETA": "Beta SA" }
+```
+
+Every value is a string label. The object holds at most 500 keys. Each key is 1 to 128 characters, is never `"*"`, and has no control characters. Anything else, for example a nested object or an array, is **malformed**: the administrator gets no options to pick from and the assignment gets no values, so it fails closed. Keys are case-sensitive and matched exactly.
+
 - `code` is lowercase, starts with a letter or digit, and uses letters, digits and hyphens, at most 50 characters. `constructor` and `prototype` are reserved.
 - `name` is required, 1 to 100 characters. `description` is optional, at most 500 characters.
 - `values` takes exactly one key, `parameter`, which must name a `resources.parameter` entry. Scopes that use `dependsOn` or `values.function` are rejected in this version.
@@ -419,6 +431,14 @@ A data scope lets an administrator give a role a subset of the values of a share
 The platform only stores the declaration and delivers the grants. **Your application must enforce them.** Before it reads or changes data, call `ketrics.requestor.can(action, { <code>: value })` with the values the request actually touches, for example `{ database: "ACME" }`. Checking only `applicationPermissions` over-grants: a user with the `read` capability would see every company. See [`ketrics.requestor`: Data scopes](BACKEND_REFERENCE.md#data-scopes) for the full check.
 
 A data scope is **not a database boundary**. It narrows what the application chooses to do. The database login still reaches all the data it is allowed to reach. For a hard separation, use separate connections with separate logins, or database roles on managed databases.
+
+**Rollout and behaviour of scope values:**
+
+- Existing assignments with no stored `scopes` count as all values until an administrator edits them, so deploying scopes restricts nobody at first. Narrow them before the application starts calling `can()`.
+- A scope added later gives assignments that were already edited no values for that code: an administrator must pick them.
+- A personal access token (PAT) acts with its owner's grants.
+
+**A scope source is not secret.** Anyone who may assign roles can read the keys and labels of the parameter a scope uses. Never use a parameter with sensitive keys or labels as a scope source; use a parameter that holds only identifiers and names that the people assigning the role may see.
 
 ## Backend build
 
@@ -436,7 +456,7 @@ Uses esbuild to bundle the single `backend/src/index.ts` into `backend/dist/inde
     "clean": "rm -rf dist"
   },
   "devDependencies": {
-    "@ketrics/sdk-backend": "0.20.0",
+    "@ketrics/sdk-backend": "0.28.0",
     "@types/node": ">=24.0.0",
     "esbuild": "^0.27.2",
     "typescript": "^5.3.3"
@@ -676,7 +696,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| `@ketrics/sdk-backend` | 0.20.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; data scope helpers (`requestor.grants`, `can()`, `hasAction()`) need >= 0.28.0 |
+| `@ketrics/sdk-backend` | 0.28.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0 |
 | `@ketrics/sdk-frontend` | ^0.5.0 | Frontend auth manager (dependency) |
 | `@ketrics/ketrics-cli` | `^0.19` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them) |
 
