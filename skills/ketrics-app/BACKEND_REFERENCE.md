@@ -276,6 +276,107 @@ The older convention defined one helper per role — `requireEditor()` testing `
 
 Capabilities are also what make partial combinations possible: with `read`/`write`/`export`/`approve` as the atoms, a role can grant `approve` without `write`. Role-named actions collapse `roles` into a 1:1 restatement of `actions` and force a code change every time someone needs a new combination.
 
+### Data scopes
+
+An application can declare **data scopes** in `ketrics.config.json` (see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md#data-scopes)): a scope narrows the data a role reaches, for example to the companies a user may see. The requestor then carries what the platform granted, plus two advisory helpers. Requires `@ketrics/sdk-backend` >= 0.28.0.
+
+```typescript
+ketrics.requestor.grants;                                 // DataScopeGrant[] | undefined: one per role assignment
+ketrics.requestor.hasAction?.("read");                    // boolean | undefined: holds "read" in some grant, for any values
+ketrics.requestor.can?.("read", { company: ["acme"] });   // boolean | undefined: may read these values
+```
+
+```typescript
+interface DataScopeGrant {
+  actions: string[];                                        // bare action names, or ["*"]
+  scopes: { [scopeCode: string]: string[] | "*" };          // every declared scope -> allowed keys, or "*"
+}
+```
+
+**A data scope is not a database boundary.** It narrows what the application chooses to do with a user's request. The connection's login still reaches all of the data it is allowed to reach, whatever the application checks, and any code path that does not call `can()` can read all of it. The only hard separation at the database is **separate connections with separate logins**, each bound to the data it may see. On managed Aurora databases, use database roles instead.
+
+**Older runtimes.** On a runtime without these members, `grants`, `can?.()` and `hasAction?.()` are `undefined`. Allow an access only when the result is `=== true`. Never test `=== false` or `!== false`, and never use `?? true`, because `undefined` would then allow. An application that declares scopes should refuse the request when `grants` is `undefined`:
+
+```typescript
+const requestor = ketrics.requestor;
+if (requestor.grants === undefined) {
+  throw new Error("Data scopes are not supported by this runtime");
+}
+const canRead = (company: string): boolean =>
+  requestor.can?.("read", { company }) === true;
+```
+
+#### `can(action, values)`: the check for data
+
+`can()` is the check for data. Call it with the values a request touches, before any read or write. It returns `true` only when all of these hold:
+
+- `values` names **at least one** declared scope code. `can("read")`, `can("read", undefined)` and `can("read", {})` are all `false`.
+- Every value is allowed by the **same** grant as the action. Values from one grant and the action from another never combine.
+- A scope code that the grant does not have (misspelled or undeclared) returns `false`.
+- A value is a non-empty string, or a non-empty array of strings. Anything else returns `false`.
+- It never throws.
+
+Naming only some codes checks only those codes. A scope that the query depends on but `can()` does not name is **not checked**, so name every declared scope the query depends on.
+
+**The invariant.** The values passed to `can()` must be exactly the values the read or write is limited to. Use one of two shapes:
+
+1. The query's `WHERE` clause uses only the checked values.
+2. The application reads first, then checks each row's own scope value before it returns or changes the row.
+
+Two dangers break this invariant:
+
+- **Checking one field and querying by another.** Checking `company`, then reading by `invoiceId`, returns an invoice that belongs to another company.
+- **A filter that names only some declared scopes.** If the query depends on a second scope that `can()` does not name, that scope is never checked.
+
+Shape 1, where `payload.companies` lists the companies to read and the query uses only the companies that passed the check:
+
+```typescript
+const allowed = payload.companies.filter(
+  (company) => ketrics.requestor.can?.("read", { company }) === true,
+);
+const result = await db.query<Record<string, unknown>>(
+  "SELECT id, company, amount FROM invoices WHERE company = ANY($1)",
+  [allowed],
+);
+```
+
+Shape 2, where the application reads the rows first and checks each row's own company before returning it:
+
+```typescript
+const stored = await db.query<{ id: string; company: string; amount: number }>(
+  "SELECT id, company, amount FROM invoices WHERE id = ANY($1)",
+  [ids],
+);
+const rows = stored.rows.filter(
+  (row) => ketrics.requestor.can?.("read", { company: row.company }) === true,
+);
+```
+
+#### `hasAction(action)`: for menus, never for data
+
+`hasAction()` is `true` when the requestor holds the action in some grant, for any values. It filters nothing:
+
+```typescript
+// WRONG: can() without values is false, so this returns nothing useful.
+const none = rows.filter(() => ketrics.requestor.can?.("read") === true);
+
+// WRONG: hasAction() is true for every row, which grants access to all companies.
+const all = rows.filter(() => ketrics.requestor.hasAction?.("read") === true);
+
+// RIGHT: keep only the rows whose own company passed the check.
+const visible = rows.filter(
+  (row) => ketrics.requestor.can?.("read", { company: row.company }) === true,
+);
+```
+
+Use `hasAction` to show or hide a button. Use `can(action, { scope: value })` before you read or change data.
+
+#### The helpers are advisory
+
+The platform enforces nothing for `grants`, `can()` or `hasAction()`. Code that does not call them is not stopped, and code can read `grants` directly. Check every data path yourself.
+
+An application that checks only `applicationPermissions` **over-grants** once it declares scopes, because that flat list does not know about scopes. Check `can()` on every data path.
+
 ## ketrics.Database
 
 Connect to SQL databases configured for the tenant. Supports parameterized queries.
