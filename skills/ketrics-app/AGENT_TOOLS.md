@@ -126,6 +126,7 @@ const STATUSES = new Set(["open", "paid", "overdue"]);
 export const agentInvoicesDue: AgentToolHandler<InvoicesDueInput> = async (input): Promise<AgentToolResult> => {
   // Same guard as any handler: anyone with the app can call this export directly.
   requirePermission("read");
+  // If the app declares scopes, also check ketrics.requestor.can("read", { ... }) for the values this query reads.
 
   // Validate input yourself (direct calls skip the platform's schema check).
   const from = String(input?.from ?? "");
@@ -296,6 +297,7 @@ leave `sources` out; the site still shows under "Sites contacted".
 - [ ] shortDescription says what data and for which questions; description names columns, units, input meaning
 - [ ] inputSchema: root object, additionalProperties false, every property described, only allowed keywords
 - [ ] Handler calls requirePermission(...) and validates its input itself
+- [ ] A tool that reads scoped data (the app declares `scopes`) calls `ketrics.requestor.can(action, values)` with the values it reads, before reading; agent and MCP calls receive grants like any other call (BACKEND_REFERENCE.md, Data scopes)
 - [ ] Rows hold only string / finite number / boolean / null; Dates -> ISO strings, numeric strings -> Number
 - [ ] Same row-level filtering as the app's UI; no secrets or internal ids
 - [ ] Data read from a public page or report: `sources` returns a titled link to it (sdk-backend >= 0.26.0),

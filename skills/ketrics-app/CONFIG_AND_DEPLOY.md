@@ -59,6 +59,10 @@ The config file at the project root declares the application to the Ketrics plat
       {
         "code": "billing-config",
         "description": "Shared, non-secret JSON configuration this app reads"
+      },
+      {
+        "code": "companies",
+        "description": "Company codes and names a role may be limited to (data scope source)"
       }
     ],
     "connection": [
@@ -67,13 +71,16 @@ The config file at the project root declares the application to the Ketrics plat
         "description": "SQL data connection this app queries"
       }
     ]
-  }
+  },
+  "scopes": [
+    { "code": "company", "name": "Company", "description": "Company whose data a role may read", "values": { "parameter": "companies" } }
+  ]
 }
 ```
 
 The `documentdb`, `volume`, `parameter` and `connection` entries above declare no
 `environmentVariable`: their names are **derived** (`APP_DATA_DOCDB`, `EXPORTS_VOLUME`,
-`BILLING_CONFIG_PARAMETER`, `MAIN_DB_CONNECTION`). The `secret` entry names one explicitly, so
+`BILLING_CONFIG_PARAMETER`, `COMPANIES_PARAMETER`, `MAIN_DB_CONNECTION`). The `secret` entry names one explicitly, so
 `STRIPE_API_KEY` must also appear in `environment`. Both forms are valid — see
 [Resource declarations](#resource-declarations--never-hardcode-resource-codes).
 
@@ -100,6 +107,7 @@ The `documentdb`, `volume`, `parameter` and `connection` entries above declare n
 | `include` | Yes | Glob patterns for files to include in deployment (at least one; the CLI rejects a config without it) |
 | `exclude` | No | Glob patterns for files to exclude |
 | `resources` | No | Declares the DocumentDB, Volume, Secret, Parameter and Connection resources the app uses. Each binds to an environment variable, declared or derived (see below) |
+| `scopes` | No | Data scopes an administrator can give a role a subset of values for, as `{ code, name, description?, values: { parameter } }`. Max 5. The application must check them itself. See [Data scopes](#data-scopes) |
 
 ### What deploy does with this file
 
@@ -110,6 +118,7 @@ On `ketrics deploy` the CLI bundles `ketrics.config.json` into the deployment ZI
 - **`environment`** — every declared variable that does not already exist on the app is created with an **empty value**; existing values are never overwritten. Fill the real values in the Ketrics dashboard.
 - **`resources`** are persisted with every binding resolved — the platform fills in each entry's `environmentVariable`, deriving it when the config omitted one, so nothing downstream re-derives it.
 - **`functions`** are stored as metadata.
+- **`scopes`** replace the application's declared scopes on every deploy. A scope removed from the file is removed from the application on the next deploy.
 
 The outcome is recorded on the deployment itself as `configSync` (`applied`, `skipped` or `failed`, with counts per kind and an `error` message when it failed), so a sync that fails is visible rather than silent; a failed sync does not fail the deployment. A deploy whose ZIP has no config is `skipped` (`no-config`) — the same silent failure as an old CLI.
 
@@ -387,6 +396,51 @@ entry; if it is a plain value the app just needs, it is an `environment` entry.*
 > environment variable keeps working, but gets no picker and no auto-granted
 > `connection:{code}`.
 
+### Data scopes
+
+A data scope lets an administrator give a role a subset of the values of a shared parameter, for example some companies out of several. The platform stores that choice and delivers it to the application, but it is advisory: the platform does not enforce it, so the application must check every data access with `ketrics.requestor.can()`. Declare the parameter under `resources`, then point each scope at it through `values.parameter`:
+
+```json
+"resources": { "parameter": [{ "code": "companies" }] },
+"scopes": [
+  {
+    "code": "database",
+    "name": "Database",
+    "description": "Company database the user may open",
+    "values": { "parameter": "companies" }
+  }
+]
+```
+
+The source parameter's value must be a flat JSON object that maps each key to a label:
+
+```json
+{ "ACME": "Acme Ltd", "BETA": "Beta SA" }
+```
+
+Every value is a string label. The object holds at most 500 keys. Each key is 1 to 128 characters, is never `"*"`, and has no control characters. Anything else, for example a nested object or an array, is **malformed**: the administrator gets no options to pick from, and an assignment with chosen keys gets no values for that scope (it fails closed). Assignments with no stored `scopes` (legacy) and assignments set to all values (`"*"`) are unaffected, because `"*"` is never checked against the parameter. Keys are case-sensitive and matched exactly.
+
+- `code` is lowercase, starts with a letter or digit, and uses letters, digits and hyphens, at most 50 characters. `constructor` and `prototype` are reserved.
+- `name` is required, 1 to 100 characters. `description` is optional, at most 500 characters.
+- `values` takes exactly one key, `parameter`, which must name a `resources.parameter` entry. Scopes that use `dependsOn` or `values.function` are rejected in this version.
+- Any other key in a scope or in `values` is an error, so a typo never passes silently.
+- At most 5 scopes per application.
+- Removing a scope from the config removes it from the application on the next deploy, but the values stored on assignments are kept. If the same code is declared again, those values apply again.
+
+`ketrics validate` and `ketrics deploy` apply the same rules and messages as the platform, so a bad scope fails locally. Pin the CLI to `@^0.19` when the app declares scopes. An application without `scopes` is unaffected.
+
+The platform only stores the declaration and delivers the grants. **Your application must enforce them.** Before it reads or changes data, call `ketrics.requestor.can(action, { <code>: value })` with the values the request actually touches, for example `{ database: "ACME" }`. Checking only `applicationPermissions` over-grants: a user with the `read` capability would see every company. See [`ketrics.requestor`: Data scopes](BACKEND_REFERENCE.md#data-scopes) for the full check.
+
+A data scope is **not a database boundary**. It narrows what the application chooses to do. The database login still reaches all the data it is allowed to reach. For a hard separation, use separate connections with separate logins, or database roles on managed databases.
+
+**Rollout and behaviour of scope values:**
+
+- Existing assignments with no stored `scopes` count as all values until an administrator edits them, so deploying scopes restricts nobody at first. Narrow them before the application starts calling `can()`.
+- A scope added later gives assignments that were already edited no values for that code: an administrator must pick them.
+- A personal access token (PAT) acts with its owner's grants.
+
+**A scope source is not secret.** Anyone who may assign roles can read the keys and labels of the parameter a scope uses. Never use a parameter with sensitive keys or labels as a scope source; use a parameter that holds only identifiers and names that the people assigning the role may see.
+
 ## Backend build
 
 Uses esbuild to bundle the single `backend/src/index.ts` into `backend/dist/index.js`.
@@ -403,7 +457,7 @@ Uses esbuild to bundle the single `backend/src/index.ts` into `backend/dist/inde
     "clean": "rm -rf dist"
   },
   "devDependencies": {
-    "@ketrics/sdk-backend": "0.20.0",
+    "@ketrics/sdk-backend": "0.28.0",
     "@types/node": ">=24.0.0",
     "esbuild": "^0.27.2",
     "typescript": "^5.3.3"
@@ -500,7 +554,7 @@ Common variables to declare for your app:
 > `engines` field still allows old Node, and installs that. The ancient CLI then builds a ZIP with
 > no `ketrics.config.json` in it and **reports a successful deploy**, so the app silently keeps its
 > previous actions, roles and declared variables while CI stays green. Three things together
-> prevent it: `node-version: 24`, a version range (`@^0.15`), and an `.npmrc` with
+> prevent it: `node-version: 24`, a version range (`@^0.19`), and an `.npmrc` with
 > `engine-strict=true` so an engine mismatch becomes an error instead of a silent downgrade.
 >
 > **The range must reach 0.15.** Deploy uploads are encrypted with the organization's own KMS key,
@@ -544,7 +598,7 @@ jobs:
 
       # Install Ketrics CLI — ALWAYS pin. Unpinned silently installs 0.1.0 on old Node.
       # 0.15.0 or newer: deploy uploads are encrypted with the tenant's own KMS key.
-      - run: npm install -g @ketrics/ketrics-cli@^0.15
+      - run: npm install -g @ketrics/ketrics-cli@^0.19
 
       # Generate .env file (only KETRICS_TOKEN is a secret)
       - name: Generate .env file
@@ -643,9 +697,9 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| `@ketrics/sdk-backend` | 0.20.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0 |
+| `@ketrics/sdk-backend` | 0.28.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0 |
 | `@ketrics/sdk-frontend` | ^0.5.0 | Frontend auth manager (dependency) |
-| `@ketrics/ketrics-cli` | `^0.15` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them) |
+| `@ketrics/ketrics-cli` | `^0.19` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them) |
 
 ## Deployment checklist
 
@@ -660,6 +714,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] Every guarded handler calls requirePermission(...) with a capability from PERMISSIONS
 - [ ] ketrics.config.json roles are named after jobs, and every role action is a declared action
 - [ ] ketrics.config.json functions list every backend handler export
+- [ ] If the app declares scopes: each scope's values.parameter names a resources.parameter entry, and every data read or write calls can() with the values it touches (see Data scopes)
 - [ ] ketrics.config.json uses "environment" — the legacy "environmentVariables" key now FAILS the deploy
 - [ ] resources entries either omit environmentVariable (name is derived) or name one declared in environment
 - [ ] Every Ketrics-managed resource the app uses is declared under its kind — documentdb, volume,
@@ -674,7 +729,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] Environment variable values filled in the Ketrics dashboard after first deploy
 - [ ] KETRICS_TOKEN secret set in GitHub repo settings
 - [ ] GitHub Actions workflow file in .github/workflows/deploy.yml
-- [ ] Workflow pins the CLI (@^0.15 — deploys need 0.15.0; ^0.14 never reaches it), uses node-version 24, and the repo has .npmrc with engine-strict=true
+- [ ] Workflow pins the CLI (@^0.19 — deploys need 0.15.0, scopes need 0.19.0; ^0.14 never reaches it), uses node-version 24, and the repo has .npmrc with engine-strict=true
 - [ ] Every browser upload PUTs with the uploadHeaders its getUploadUrl handler returned (Content-Type + encryption headers), unchanged
 - [ ] After deploying, confirm the app's actions/roles/variables actually changed — a 0.1.0 CLI
       reports success while shipping a ZIP with no config in it

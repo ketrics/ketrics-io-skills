@@ -14,7 +14,7 @@ A Ketrics app has two parts:
 1. **Backend** (`backend/src/`): TypeScript handler functions organized across **domain-oriented files**, with `index.ts` acting as a thin re-export entry point. Uses the global `ketrics` object (typed by `@ketrics/sdk-backend`) with no imports needed. esbuild bundles the whole tree into a single `dist/index.js`. See [Backend file organization](#backend-file-organization) for the splitting pattern — apply it from day one rather than waiting for the file to grow.
 2. **Frontend** (`frontend/src/`): React app (Vite + TypeScript) embedded as an iframe. Uses `@ketrics/sdk-frontend` for auth. Calls backend handlers via a service layer.
 
-A `ketrics.config.json` at the project root declares the app name, runtime, entry point, the capabilities the app enforces (`actions`), the roles that grant them (`roles`), its handler names (`functions`), environment variables, and resources.
+A `ketrics.config.json` at the project root declares the app name, runtime, entry point, the capabilities the app enforces (`actions`), the roles that grant them (`roles`), its handler names (`functions`), environment variables, resources, and optional data `scopes` that let a role reach only some values of a shared parameter. The app checks those scopes with `requestor.can()` before each data access; the platform does not enforce them.
 
 ## Project structure
 
@@ -244,7 +244,7 @@ ketrics deploy --env .env
 **Never install the CLI unpinned.** `npm install -g @ketrics/ketrics-cli` on Node older than 24
 silently resolves back to `0.1.0`, which ships a ZIP with no `ketrics.config.json` in it and still
 **reports success** — the app keeps its old actions, roles and variables while CI stays green. In
-CI, pin `@^0.15` (deploy uploads are encrypted with the organization's own key and need 0.15.0;
+CI, pin `@^0.19` (deploy uploads are encrypted with the organization's own key and need 0.15.0;
 `^0.14` stays below it), set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
 
 ## Backend file organization
@@ -322,7 +322,10 @@ ketrics.requestor.userId; // Current user ID
 ketrics.requestor.name; // Display name
 ketrics.requestor.email; // Email
 ketrics.requestor.applicationPermissions; // granted capabilities, e.g. ["read", "write"] (or ["*"])
+ketrics.requestor.can?.("read", { company: "acme" }); // data scopes (sdk-backend >= 0.28.0): may read these values
 ```
+
+A flat `applicationPermissions` check over-grants once the app declares `scopes` (see Data scopes in [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md#data-scopes)).
 
 ### Database (SQL queries)
 
@@ -634,7 +637,8 @@ const items = result.items.filter((item) => {
       only accepts keys under the user's own prefix
 - [ ] If users will ask questions about the app's data: read-only agentTools per AGENT_TOOLS.md
       (handler listed in functions, requirePermission + input validation, plain cell values)
-- [ ] Set up GitHub Actions deploy workflow — CLI pinned (@^0.15), node-version 24, .npmrc with
+- [ ] If the app declares scopes: every data read or write calls `ketrics.requestor.can()` with the values it touches (BACKEND_REFERENCE.md, Data scopes)
+- [ ] Set up GitHub Actions deploy workflow — CLI pinned (@^0.19), node-version 24, .npmrc with
       engine-strict=true
 - [ ] Configure environment variables in Ketrics dashboard
 - [ ] After the first deploy, confirm the app's actions/roles/variables actually changed
