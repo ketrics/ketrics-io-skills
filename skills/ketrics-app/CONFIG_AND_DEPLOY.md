@@ -418,13 +418,14 @@ The source parameter's value must be a flat JSON object that maps each key to a 
 { "ACME": "Acme Ltd", "BETA": "Beta SA" }
 ```
 
-Every value is a string label. The object holds at most 500 keys. Each key is 1 to 128 characters, is never `"*"`, and has no control characters. Anything else, for example a nested object or an array, is **malformed**: the administrator gets no options to pick from and the assignment gets no values, so it fails closed. Keys are case-sensitive and matched exactly.
+Every value is a string label. The object holds at most 500 keys. Each key is 1 to 128 characters, is never `"*"`, and has no control characters. Anything else, for example a nested object or an array, is **malformed**: the administrator gets no options to pick from, and an assignment with chosen keys gets no values for that scope (it fails closed). Assignments with no stored `scopes` (legacy) and assignments set to all values (`"*"`) are unaffected, because `"*"` is never checked against the parameter. Keys are case-sensitive and matched exactly.
 
 - `code` is lowercase, starts with a letter or digit, and uses letters, digits and hyphens, at most 50 characters. `constructor` and `prototype` are reserved.
 - `name` is required, 1 to 100 characters. `description` is optional, at most 500 characters.
 - `values` takes exactly one key, `parameter`, which must name a `resources.parameter` entry. Scopes that use `dependsOn` or `values.function` are rejected in this version.
 - Any other key in a scope or in `values` is an error, so a typo never passes silently.
 - At most 5 scopes per application.
+- Removing a scope from the config removes it from the application on the next deploy, but the values stored on assignments are kept. If the same code is declared again, those values apply again.
 
 `ketrics validate` and `ketrics deploy` apply the same rules and messages as the platform, so a bad scope fails locally. Pin the CLI to `@^0.19` when the app declares scopes. An application without `scopes` is unaffected.
 

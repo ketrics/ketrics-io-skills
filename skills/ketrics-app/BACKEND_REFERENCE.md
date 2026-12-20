@@ -362,7 +362,7 @@ const result = await db.execute(
   "UPDATE invoices SET amount = $2 WHERE id = $1 AND company = ANY($3)",
   [invoiceId, amount, allowed],
 );
-if (result.rowCount !== 1) {
+if (result.affectedRows !== 1) {
   throw new Error("Invoice not found or not allowed");
 }
 ```
