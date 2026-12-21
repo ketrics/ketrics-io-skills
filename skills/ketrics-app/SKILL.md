@@ -244,7 +244,7 @@ ketrics deploy --env .env
 **Never install the CLI unpinned.** `npm install -g @ketrics/ketrics-cli` on Node older than 24
 silently resolves back to `0.1.0`, which ships a ZIP with no `ketrics.config.json` in it and still
 **reports success** — the app keeps its old actions, roles and variables while CI stays green. In
-CI, pin `@^0.19` (deploy uploads are encrypted with the organization's own key and need 0.15.0;
+CI, pin `@^0.21` (deploy uploads are encrypted with the organization's own key and need 0.15.0;
 `^0.14` stays below it), set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
 
 ## Backend file organization
@@ -323,6 +323,7 @@ ketrics.requestor.name; // Display name
 ketrics.requestor.email; // Email
 ketrics.requestor.applicationPermissions; // granted capabilities, e.g. ["read", "write"] (or ["*"])
 ketrics.requestor.can?.("read", { company: "acme" }); // data scopes (sdk-backend >= 0.28.0): may read these values
+ketrics.requestor.scopeKey?.("acme", "100"); // "acme/100": a dependent scope's value (sdk-backend >= 0.29.0)
 ```
 
 A flat `applicationPermissions` check over-grants once the app declares `scopes` (see Data scopes in [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md#data-scopes)).
@@ -641,7 +642,7 @@ const items = result.items.filter((item) => {
 - [ ] If users will ask questions about the app's data: read-only agentTools per AGENT_TOOLS.md
       (handler listed in functions, requirePermission + input validation, plain cell values)
 - [ ] If the app declares scopes: every data read or write calls `ketrics.requestor.can()` with the values it touches (BACKEND_REFERENCE.md, Data scopes)
-- [ ] Set up GitHub Actions deploy workflow — CLI pinned (@^0.19), node-version 24, .npmrc with
+- [ ] Set up GitHub Actions deploy workflow — CLI pinned (@^0.21), node-version 24, .npmrc with
       engine-strict=true
 - [ ] Configure environment variables in Ketrics dashboard
 - [ ] After the first deploy, confirm the app's actions/roles/variables actually changed
