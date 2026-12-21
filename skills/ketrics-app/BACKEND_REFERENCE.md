@@ -278,7 +278,7 @@ Capabilities are also what make partial combinations possible: with `read`/`writ
 
 ### Data scopes
 
-An application can declare **data scopes** in `ketrics.config.json` (see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md#data-scopes)): a scope narrows the data a role reaches, for example to the companies a user may see. The requestor then carries what the platform granted, and the application checks it with `can()` and `hasAction()`. These helpers are advisory: the platform does not enforce them, so every data path must call `can()` itself. Requires `@ketrics/sdk-backend` >= 0.28.0. Grants are built one per (assignment, role) pair, roles held through groups included, and never merged. For rollout, the PAT rule and the source format, see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md#data-scopes).
+An application can declare **data scopes** in `ketrics.config.json` (see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md#data-scopes)): a scope narrows the data a role reaches, for example to the companies a user may see. The requestor then carries what the platform granted, and the application checks it with `can()` and `hasAction()`. These helpers are advisory: the platform does not enforce them, so every data path must call `can()` itself. Requires `@ketrics/sdk-backend` >= 0.28.0 (`scopeKey` >= 0.29.0, `PLATFORM_LIST` >= 0.30.0). Grants are built one per (assignment, role) pair, roles held through groups included, and never merged. For rollout, the PAT rule and the source format, see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md#data-scopes).
 
 ```typescript
 ketrics.requestor.grants;                                 // DataScopeGrant[] | undefined: one per (assignment, role) pair
@@ -294,6 +294,34 @@ interface DataScopeGrant {
 ```
 
 **A data scope is not a database boundary.** It narrows what the application chooses to do with a user's request. The connection's login still reaches all of the data it is allowed to reach, whatever the application checks, and any code path that does not call `can()` can read all of it. The only hard separation at the database is **separate connections with separate logins**, each bound to the data it may see. On managed Aurora databases, use database roles instead.
+
+#### Dependent scopes: composite keys
+
+A scope declared with `dependsOn` is a child of another scope (for example a cost center under a company). Its keys are **composite**: `PARENT/CHILD`, for example `ACME/300`. Build one with `ketrics.requestor.scopeKey(parent, child)`, which joins the two with `/` and throws when the parent contains `/`. Only the first `/` splits, so a child key may contain `/`.
+
+A grant element `PARENT/*` allows every child of `PARENT`, including children added later. `can()` matches it by prefix: a requested value that starts with `PARENT/` and is longer than it. Always check the child **together with its parent**, so a child cannot be read under a parent the user does not hold:
+
+```typescript
+const cost = ketrics.requestor.scopeKey?.(company, costCenter);
+if (cost === undefined) throw new Error("This runtime does not support dependent scopes");
+const allowed = ketrics.requestor.can?.("read", { company, "cost-center": cost }) === true;
+```
+
+`scopeKey` is `undefined` on a runtime that predates it: refuse the request rather than building the key by hand.
+
+#### Lists from a function: `PLATFORM_LIST`
+
+A scope declared with `"values": { "function": "listCostCenters" }` takes its selectable values from that function (see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md#lists-from-a-function)). The assignment screen calls it live; the platform never calls it to build grants. It takes no input and returns at most 5,000 entries within 10 seconds:
+
+```typescript
+export async function listCostCenters() {
+  // No input. Must not depend on who calls it: the caller is the platform.
+  const rows = await db.query("SELECT company, code, name FROM cost_centers");
+  return rows.map((r) => ({ parent: r.company, key: r.code, label: r.name }));
+}
+```
+
+During that call `ketrics.requestor.type` is `"PLATFORM_LIST"`: no user, no service account, `grants` and `applicationPermissions` are `[]`, and `can()` and `hasAction()` return `false`. The run is read-only and uses the application's own resource access. **The function is private**: any direct call (HTTP, agent tool, Claude connection, another application, a job) is refused with `403 FUNCTION_INTERNAL_ONLY`, so keep it out of every other route and never use it as an agent tool handler.
 
 **Older runtimes.** On a runtime without these members, `grants`, `can?.()` and `hasAction?.()` are `undefined`. Allow an access only when the result is `=== true`. Never test `=== false` or `!== false`, and never use `?? true`, because `undefined` would then allow. An application that declares scopes should refuse the request when `grants` is `undefined`:
 

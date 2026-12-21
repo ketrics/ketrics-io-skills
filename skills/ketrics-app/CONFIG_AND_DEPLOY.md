@@ -422,12 +422,44 @@ Every value is a string label. The object holds at most 500 keys. Each key is 1 
 
 - `code` is lowercase, starts with a letter or digit, and uses letters, digits and hyphens, at most 50 characters. `constructor` and `prototype` are reserved.
 - `name` is required, 1 to 100 characters. `description` is optional, at most 500 characters.
-- `values` takes exactly one key, `parameter`, which must name a `resources.parameter` entry. Scopes that use `dependsOn` or `values.function` are rejected in this version.
+- `values` takes exactly one of two keys: `parameter`, which must name a `resources.parameter` entry, or `function`, which must name an entry of `functions` (see [Lists from a function](#lists-from-a-function) below). Both, or neither, is an error.
+- `dependsOn` (optional) makes the scope a child of an earlier scope (see [Dependent scopes](#dependent-scopes) below).
 - Any other key in a scope or in `values` is an error, so a typo never passes silently.
 - At most 5 scopes per application.
 - Removing a scope from the config removes it from the application on the next deploy, but the values stored on assignments are kept. If the same code is declared again, those values apply again.
 
-`ketrics validate` and `ketrics deploy` apply the same rules and messages as the platform, so a bad scope fails locally. Pin the CLI to `@^0.19` when the app declares scopes. An application without `scopes` is unaffected.
+`ketrics validate` and `ketrics deploy` apply the same rules and messages as the platform, so a bad scope fails locally. Pin the CLI to `@^0.19` when the app declares plain scopes, and to `@^0.21` when it uses `dependsOn` or `values.function` (0.19 and 0.20 refuse `values.function`; 0.19 refuses `dependsOn`). An application without `scopes` is unaffected. A list key that ends in `/*` makes the list malformed, because it would read as a wildcard.
+
+#### Dependent scopes
+
+A scope with `dependsOn` is a **child** of another scope, for example a cost center under a company. One level only: the parent must be declared earlier and have no `dependsOn` of its own, and a parent has at most one child.
+
+```json
+"scopes": [
+  { "code": "database", "name": "Company", "values": { "parameter": "companies" } },
+  { "code": "cost-center", "name": "Cost center", "dependsOn": "database",
+    "values": { "parameter": "cost-centers" } }
+]
+```
+
+The child's parameter is keyed by **parent key**, each value an object of child keys and labels:
+
+```json
+{ "ACME": { "100": "Administration", "200": "Sales" },
+  "BETA": { "100": "Administration", "300": "Warehouse" } }
+```
+
+The platform flattens it to **composite keys** `PARENT/CHILD` (`ACME/100`, `BETA/300`); only the first `/` splits, so a parent key must not contain `/`. Children of a parent that is not in the parent's current list are dropped. On the assignment screen the administrator ticks companies first, and a group of cost centers appears under each, with an "All of <company>" option that is stored as `ACME/*` (it includes cost centers added later). A child value whose parent the same assignment does not grant is refused (`400 DATA_SCOPE_ORPHAN_CHILD`). In code, build the value with `ketrics.requestor.scopeKey(parent, child)` and check it together with its parent (see [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md#dependent-scopes-composite-keys)).
+
+#### Lists from a function
+
+`"values": { "function": "listCostCenters" }` fills a scope from one of the application's own functions instead of a parameter, for lists that are too large or change too often for a parameter. The name must be in `functions`.
+
+- The assignment screen runs the function **live** each time it asks for the options. The function takes no input, must return within **10 seconds**, and returns at most **5,000** entries: `[{ key, label }]`, or `[{ parent, key, label }]` for a dependent scope (the platform builds `parent/key`).
+- It runs with **no user and no permissions** (`ketrics.requestor.type === "PLATFORM_LIST"`, `grants: []`, `can()` always `false`), with the application's own resource access, read-only. It must not depend on who is asking.
+- **A list function is private.** The platform refuses every direct call to it (HTTP, agent tools, the Claude connection, other applications, background and scheduled jobs) with `403 FUNCTION_INTERNAL_ONLY`, and the CLI and the deployment refuse an `agentTools` entry whose `handler` is one. Do not reuse a list function for anything else.
+- If the function fails or times out, the screen shows the saved values read-only and allows only "All", "None" or keeping the saved values.
+- Grants deliver the values the administrator saved; the platform does not call the function when it builds grants. A value the function stops returning keeps granting until an administrator saves that assignment (the screen flags it).
 
 The platform only stores the declaration and delivers the grants. **Your application must enforce them.** Before it reads or changes data, call `ketrics.requestor.can(action, { <code>: value })` with the values the request actually touches, for example `{ database: "ACME" }`. Checking only `applicationPermissions` over-grants: a user with the `read` capability would see every company. See [`ketrics.requestor`: Data scopes](BACKEND_REFERENCE.md#data-scopes) for the full check.
 
@@ -457,7 +489,7 @@ Uses esbuild to bundle the single `backend/src/index.ts` into `backend/dist/inde
     "clean": "rm -rf dist"
   },
   "devDependencies": {
-    "@ketrics/sdk-backend": "0.28.0",
+    "@ketrics/sdk-backend": "0.30.0",
     "@types/node": ">=24.0.0",
     "esbuild": "^0.27.2",
     "typescript": "^5.3.3"
@@ -554,7 +586,7 @@ Common variables to declare for your app:
 > `engines` field still allows old Node, and installs that. The ancient CLI then builds a ZIP with
 > no `ketrics.config.json` in it and **reports a successful deploy**, so the app silently keeps its
 > previous actions, roles and declared variables while CI stays green. Three things together
-> prevent it: `node-version: 24`, a version range (`@^0.19`), and an `.npmrc` with
+> prevent it: `node-version: 24`, a version range (`@^0.21`), and an `.npmrc` with
 > `engine-strict=true` so an engine mismatch becomes an error instead of a silent downgrade.
 >
 > **The range must reach 0.15.** Deploy uploads are encrypted with the organization's own KMS key,
@@ -598,7 +630,7 @@ jobs:
 
       # Install Ketrics CLI — ALWAYS pin. Unpinned silently installs 0.1.0 on old Node.
       # 0.15.0 or newer: deploy uploads are encrypted with the tenant's own KMS key.
-      - run: npm install -g @ketrics/ketrics-cli@^0.19
+      - run: npm install -g @ketrics/ketrics-cli@^0.21
 
       # Generate .env file (only KETRICS_TOKEN is a secret)
       - name: Generate .env file
@@ -697,9 +729,9 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| `@ketrics/sdk-backend` | 0.28.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0 |
+| `@ketrics/sdk-backend` | 0.30.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0; `requestor.scopeKey` (dependent scopes) needs >= 0.29.0; the `PLATFORM_LIST` requestor type (lists from a function) needs >= 0.30.0 |
 | `@ketrics/sdk-frontend` | ^0.5.0 | Frontend auth manager (dependency) |
-| `@ketrics/ketrics-cli` | `^0.19` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them) |
+| `@ketrics/ketrics-cli` | `^0.21` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`) |
 
 ## Deployment checklist
 
@@ -729,7 +761,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] Environment variable values filled in the Ketrics dashboard after first deploy
 - [ ] KETRICS_TOKEN secret set in GitHub repo settings
 - [ ] GitHub Actions workflow file in .github/workflows/deploy.yml
-- [ ] Workflow pins the CLI (@^0.19 — deploys need 0.15.0, scopes need 0.19.0; ^0.14 never reaches it), uses node-version 24, and the repo has .npmrc with engine-strict=true
+- [ ] Workflow pins the CLI (@^0.21 — deploys need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0; ^0.14 never reaches it), uses node-version 24, and the repo has .npmrc with engine-strict=true
 - [ ] Every browser upload PUTs with the uploadHeaders its getUploadUrl handler returned (Content-Type + encryption headers), unchanged
 - [ ] After deploying, confirm the app's actions/roles/variables actually changed — a 0.1.0 CLI
       reports success while shipping a ZIP with no config in it
