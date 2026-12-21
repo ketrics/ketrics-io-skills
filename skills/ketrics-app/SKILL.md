@@ -460,10 +460,13 @@ Handlers run in a sandbox: **30 s per call, no `require`, `process`, `fetch` or 
 
 ### Agent tools (Ketrics Agent)
 
-An app can publish **read-only agent tools** that Ketrics Agent, the "Ask Ketrics" chat of the
+An app can publish **agent tools** that Ketrics Agent, the "Ask Ketrics" chat of the
 tenant portal, calls to answer users' questions with the app's data. Declare each tool in
 `agentTools` of `ketrics.config.json` (`name`, `handler`, `title`, `shortDescription`,
-`description`, `action`, `readOnly: true`, `inputSchema`). Export a handler that returns
+`description`, `action`, `readOnly`, `inputSchema`). Most tools are read tools (`readOnly: true`).
+A write tool (`readOnly: false`) changes data: the agent only proposes it, the user confirms the
+exact input on a card, and the handler runs at most once, keyed by `ketrics.requestor.agentCallId`
+(sdk-backend >= 0.27.0, CLI >= 0.18.0). Marketplace apps publish tools the same way. Export a handler that returns
 `{ rows, columns? }` and is typed `AgentToolHandler` (`@ketrics/sdk-backend` >= 0.25.0; CLI >=
 0.17.0). The platform runs it as the chatting user, only for users holding the tool's `action`,
 and stores the rows. The model sees a 10-row sample and computes totals over the stored rows.
@@ -596,7 +599,7 @@ const items = result.items.filter((item) => {
 
 - **Backend SDK reference**: See [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md) for complete API docs and all handler patterns
 - **Frontend patterns**: See [FRONTEND_REFERENCE.md](FRONTEND_REFERENCE.md) for the service layer, auth manager, mock handlers, and type definitions
-- **Agent tools**: See [AGENT_TOOLS.md](AGENT_TOOLS.md) to publish read-only tools for Ketrics Agent ("Ask Ketrics")
+- **Agent tools**: See [AGENT_TOOLS.md](AGENT_TOOLS.md) to publish read and write tools for Ketrics Agent ("Ask Ketrics")
 - **Config and deployment**: See [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md) for ketrics.config.json schema, GitHub Actions workflow, and environment setup
 
 ## Checklist for new apps
