@@ -101,7 +101,7 @@ The `documentdb`, `volume`, `parameter` and `connection` entries above declare n
 | `functions` | No | Handler function names. SHOULD match the exports in `backend/src/index.ts`. Stored as metadata |
 | `roles` | No | Application roles to create, as `{ code, name, description?, actions }`. Every action listed must be declared in `actions`. Max 20 |
 | `environment` | No | Env vars the app needs, as `{ name, description }`. Missing ones are created (empty) on deploy. Max 50 |
-| `agentTools` | No | Read-only tools for Ketrics Agent ("Ask Ketrics"), at most 25: `{ name, handler, title, shortDescription, description, action, readOnly, inputSchema }`. Validated by the CLI (>= 0.17.0) and on deploy. A tenant administrator installs them. See [AGENT_TOOLS.md](AGENT_TOOLS.md) |
+| `agentTools` | No | Tools for Ketrics Agent ("Ask Ketrics"), at most 25: `{ name, handler, title, shortDescription, description, action, readOnly, inputSchema }`. Read tools (`readOnly: true`) or write tools (`readOnly: false`, confirmed by the user, stricter `inputSchema`). Validated by the CLI (>= 0.17.0; >= 0.18.0 with write tools) and on deploy. A tenant administrator installs them. See [AGENT_TOOLS.md](AGENT_TOOLS.md) |
 | `menu`, `submenu` | No | Launcher placement, 1-50 characters each. **Seeded, not synced**: applied only while the application has no value, so a tenant admin's categorisation survives every redeploy |
 | `entry` | Yes | Path to the built backend bundle (relative to `backend/`) |
 | `include` | Yes | Glob patterns for files to include in deployment (at least one; the CLI rejects a config without it) |

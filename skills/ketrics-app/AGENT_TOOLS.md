@@ -1,31 +1,41 @@
 # Agent Tools (Ketrics Agent)
 
-An application can publish **agent tools**: read-only backend functions that **Ketrics Agent**
-(the "Ask Ketrics" chat drawer of the tenant portal) calls to answer a user's questions. You
-declare each tool in `agentTools` of `ketrics.config.json` and export a handler that returns
-rows. The platform runs the handler **as the chatting user**, stores the rows as a result set,
-and shows the model only the columns, the row count and a sample of at most 10 rows. Totals,
-filters and groupings are worked out by the platform over the stored rows, and the user can
-download them to Excel.
+An application can publish **agent tools**: backend functions that **Ketrics Agent** (the "Ask
+Ketrics" chat drawer of the tenant portal) calls to answer a user's questions. You declare each
+tool in `agentTools` of `ketrics.config.json` and export a handler that returns rows. The
+platform runs the handler **as the chatting user**, stores the rows as a result set, and shows
+the model only the columns, the row count and a sample of at most 10 rows. Totals, filters and
+groupings are worked out by the platform over the stored rows, and the user can download them
+to Excel.
+
+A tool is either a **read tool** (`"readOnly": true`), which only reads, or a **write tool**
+(`"readOnly": false`), which changes data. A write tool never runs on the agent's own say-so: the
+agent proposes the call, the user confirms the exact values on a card, and only then does the
+platform run the handler, at most once. Most of this guide is about read tools; see
+[Write tools](#write-tools) for the differences.
 
 Requirements:
 
 - `@ketrics/sdk-backend` **>= 0.25.0** for the `AgentToolResult`, `AgentToolHandler` and
-  `AgentToolColumn` types and `ketrics.requestor.viaAgent` / `agentTool`, and **>= 0.26.0** for
-  `sources` (the links shown under the answer, see [Sources](#sources-where-the-answer-came-from)).
-- `@ketrics/ketrics-cli` **>= 0.17.0** (`@^0.17` in CI). It validates `agentTools` with the same
-  rules as the platform before it uploads anything. The deployment repeats the check.
-- The app must be **tenant-owned**. Marketplace apps can't publish tools yet.
+  `AgentToolColumn` types and `ketrics.requestor.viaAgent` / `agentTool`, **>= 0.26.0** for
+  `sources` (the links shown under the answer, see [Sources](#sources-where-the-answer-came-from)),
+  and **>= 0.27.0** for `ketrics.requestor.agentCallId` (write tools).
+- `@ketrics/ketrics-cli` **>= 0.17.0** (`@^0.17` in CI), or **>= 0.18.0** for an app with write
+  tools (their stricter `inputSchema` bounds). It validates `agentTools` with the same rules as
+  the platform before it uploads anything. The deployment repeats the check.
+- Tenant-owned and marketplace applications declare tools the same way; see
+  [Marketplace applications](#marketplace-applications) for what differs for subscribers.
 
 ## When to add one
 
-Add a tool when users would ask a question the app's data answers, such as "which invoices fall
-due this week?", "top 10 customers by sales this quarter" or "orders still open for Acme".
+Add a read tool when users would ask a question the app's data answers, such as "which invoices
+fall due this week?", "top 10 customers by sales this quarter" or "orders still open for Acme".
+Add a write tool only for a change a user would ask for in the chat, such as "create a ticket for
+this" or "mark order 1042 as shipped".
 
-- **Read only.** A tool never creates, changes, deletes, sends or exports anything, and
-  `readOnly` must be `true`. A tool with `readOnly: false` still deploys, but it can't be
-  installed (`AGENT_TOOL_WRITE_PHASE_2`). The platform can't check what the code does, so
-  `readOnly` is your promise: keep the handler free of writes.
+- **Read tools only read.** A read tool never creates, changes, deletes, sends or exports
+  anything. The platform can't check what the code does, so `readOnly: true` is your promise:
+  keep the handler free of writes. Anything that changes data must be a write tool.
 - **One question per tool, with parameters.** Design `invoices_due(from, to, status?)`, not
   `get_all_invoices()`. The model picks a tool by its description and fills in the input.
 - **Return the raw rows, not a summary.** Return one row per invoice or order, with the columns
@@ -84,7 +94,7 @@ Unknown fields are refused, and so are hidden characters in any text.
 | `shortDescription` | 1-200 characters. The model sees this line in its tool catalogue and chooses tools by it, so say **what data** it returns and **for which questions** |
 | `description` | 1-2,000 characters, read by the model when it decides how to call the tool. Name the columns, units and currency, what each input means, inclusive or exclusive bounds, and how to turn phrases like "this week" into inputs |
 | `action` | One of the app's `actions`. A user sees and can use the tool only if one of their application roles grants this action. Use `read` for normal queries, or a narrower capability for sensitive data |
-| `readOnly` | Required boolean. Only `true` tools can be installed |
+| `readOnly` | Required boolean. `true` for a read tool; `false` for a write tool, which has stricter `inputSchema` bounds and always needs the user's confirmation (see [Write tools](#write-tools)) |
 | `inputSchema` | JSON Schema; see below |
 
 At most **25** tools per app.
@@ -104,6 +114,8 @@ At most **25** tools per app.
   the value yourself.
 - Give every property a `description`, and prefer `enum` for fixed choices: the model fills the
   input from these.
+- A write tool's schema has tighter bounds on top of these; see
+  [Write tools](#stricter-inputschema).
 
 ## 2. Write the handler
 
@@ -257,6 +269,143 @@ leave `sources` out; the site still shows under "Sites contacted".
 - Return only the columns the question needs, and no secrets or internal ids the user wouldn't
   see in the app.
 
+## Write tools
+
+A write tool declares `"readOnly": false`. Use it for a change the user asks for in the chat:
+create a record, update a status. The flow is always the same:
+
+1. The agent **proposes** the call. Nothing runs and nothing is written.
+2. The user sees a card with the exact input values and confirms or declines. A proposal can be
+   confirmed for 15 minutes; a user can have at most 5 pending proposals per conversation, and
+   the agent makes at most 3 proposals in one turn.
+3. On confirmation the platform calls your handler **at most once** for that proposal, as the
+   signed-in user, who must still hold the tool's `action`. The input is exactly the one shown.
+4. The outcome is `done`, `failed` (it did not run) or `unknown` (it may have run: a timeout, a
+   crash, an invalid result after your handler ran). The platform **never retries** a write. If
+   the user asks again, that is a **new proposal with a new `agentCallId`**.
+
+Every write needs a confirmation; no setting skips it. Write tools are off until Ketrics has
+turned them on for the organization and the organization's administrator has switched them on
+and accepted the notice; then an administrator installs each write tool. A changed write tool
+always needs the administrator's approval again, whatever the app's auto-approve setting. A user
+can confirm at most 20 changes per hour, one at a time. **Claude (MCP) never sees write tools**:
+calls from Claude are read-only runs. While the gate is closed for an organization, installing a
+write tool is refused with `AGENT_TOOL_WRITE_PHASE_2`; the tool still deploys.
+
+### Stricter `inputSchema`
+
+The card shows the user every value, so a write tool's `inputSchema` has tighter bounds, checked
+by `ketrics validate` and `ketrics deploy` (CLI >= 0.18.0) and again on deploy:
+
+- every node declares a `type`; every `object` (not only the root) sets
+  `"additionalProperties": false` and declares `properties`;
+- every `string` declares `maxLength`, at most 4,000;
+- every `array` declares `maxItems`, at most 50, and `items`;
+- every named property has a non-empty `description` (it labels the field on the card);
+- `default` is not allowed;
+- the worst-case input (each string's `maxLength` times the `maxItems` of the arrays around it,
+  added up) is at most 16,384 characters. The input is also capped at 16 KB serialised.
+
+### Idempotency with `agentCallId`
+
+A confirmed write carries `ketrics.requestor.agentCallId` (sdk-backend >= 0.27.0), the proposal
+id. **Write the change keyed by it under a create-if-absent condition**, for example an `INSERT`
+into a table whose primary key (or a unique column) is that id, so a second run fails instead of
+writing again. Never check whether the record exists and then write: two runs can both pass the
+check. Never use `agentCallId` for access decisions; a direct call to the same function has none,
+so a handler that is also callable directly **generates its own id** when it's missing.
+
+Because a write can end `unknown` and the user's retry is a new proposal with a new id, also give
+the change a natural key where one exists (an invoice number, an external reference) and enforce
+it with a unique constraint, so a duplicate fails. Only when the create fails because the key
+exists, look the record up and answer "already done".
+
+```typescript
+// src/agent-tools.ts
+import type { AgentToolHandler, AgentToolResult } from "@ketrics/sdk-backend";
+import { requirePermission } from "./permissions";
+
+interface CreateTicketInput {
+  title: string;
+  priority: "low" | "normal" | "high";
+}
+
+const PRIORITIES = new Set(["low", "normal", "high"]);
+
+export const agentCreateTicket: AgentToolHandler<CreateTicketInput> = async (input): Promise<AgentToolResult> => {
+  requirePermission("write");
+  const title = typeof input?.title === "string" ? input.title.trim() : "";
+  if (!title || title.length > 200 || !PRIORITIES.has(String(input?.priority))) {
+    throw new Error("title (1-200 characters) and priority (low, normal, high) are required");
+  }
+
+  // Confirmed through the agent: the proposal id. A direct call: our own id.
+  const id = ketrics.requestor.agentCallId ?? crypto.randomUUID();
+
+  const db = await ketrics.Database.connect(ketrics.environment["MAIN_DB_CONNECTION"]);
+  try {
+    // One statement: inserts once, a second run with the same id inserts nothing.
+    const result = await db.query<{ id: string }>(
+      `INSERT INTO tickets (id, title, priority, created_by)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO NOTHING
+       RETURNING id`,
+      [id, title, input.priority, ketrics.requestor.userId],
+    );
+    return {
+      rows: [{ ticket: id, title, priority: input.priority, created: result.rows.length === 1 }],
+    };
+  } finally {
+    await db.close();
+  }
+};
+```
+
+```json
+{
+  "name": "create_ticket",
+  "handler": "agentCreateTicket",
+  "title": "Create ticket",
+  "shortDescription": "Creates one support ticket with a title and a priority.",
+  "description": "Creates a support ticket. The user confirms the values before it is created. Use it only when the user asks to open or create a ticket.",
+  "action": "write",
+  "readOnly": false,
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "title": { "type": "string", "maxLength": 200, "description": "Ticket title" },
+      "priority": { "type": "string", "enum": ["low", "normal", "high"], "maxLength": 6, "description": "Priority" }
+    },
+    "required": ["title", "priority"],
+    "additionalProperties": false
+  }
+}
+```
+
+- **The result:** return the record that was written (its id and the values that matter), with
+  the same `{ rows, columns?, sources? }` rules as a read tool. A result that breaks them fails
+  with `AGENT_TOOL_RESULT_INVALID` after your handler ran, so the outcome is `unknown`.
+- **Don't declare an existing handler as a write tool as it is.** Write a small agent handler
+  that checks the permission, validates the input, takes the key from `agentCallId` and then
+  calls your existing logic.
+- **Test it:** run the handler twice with the same `agentCallId` (the second run must not write
+  again), once through the chat on a test organization confirming the card, and once as a
+  direct call to see the id you generate.
+
+## Marketplace applications
+
+A marketplace application declares tools, read and write, exactly as a tenant-owned one: the same
+`agentTools`, validation and `action` rules. What differs is on the subscriber's side:
+
+- The subscriber's administrator installs and approves each tool after installing or upgrading
+  the application. **Auto-approval never applies to a marketplace app**, so a tool whose
+  declaration changes in an upgrade waits for the subscriber's approval again.
+- A write tool can be installed only when write tools are on for the subscriber's organization.
+  It runs your code as the confirming user in the subscriber's organization.
+- When the subscriber's agreement ends, the app's tools are no longer offered.
+- Each published version shows a display-only list of its tools (name, title, short description,
+  read-only or not, action), and the upgrade check shows tools added, changed or removed.
+
 ## 3. Deploy and activate
 
 1. Deploy as usual (`ketrics deploy`). The CLI validates `agentTools` first. After the deploy,
@@ -264,14 +413,15 @@ leave `sources` out; the site still shows under "Sites contacted".
 2. A **tenant administrator** installs each tool under **Settings → Ketrics Agent** in the tenant
    portal. A new tool is never installed automatically.
 3. **When you change a tool:** any change to a tool's declaration (description, schema, action,
-   handler, ...) changes its hash. For tenant-owned apps the change is approved automatically by
-   default (the per-app "auto-approve changes" switch). With that switch off, the tool stops
-   until an administrator approves it again. Changing only the handler's code doesn't change the
-   hash.
+   handler, `readOnly`, ...) changes its hash. For a **read** tool of a tenant-owned app the change
+   is approved automatically by default (the per-app "auto-approve changes" switch). With that
+   switch off, and always for a write tool or a marketplace app, the tool stops until an
+   administrator approves it again. Changing only the handler's code doesn't change the hash.
 4. Users need `ketricsAgent:UseAgent` (administrators have it; existing tenants add it to the
    member role) **and** the tool's `action` on the app through an application role.
 5. Ketrics Agent must be enabled for the tenant, which Ketrics does per tenant during the test
-   phase, and the administrator must have accepted the notice and set a budget.
+   phase, and the administrator must have accepted the notice and set a budget. Write tools need
+   their own switch on top (see [Write tools](#write-tools)).
 
 ## 4. Test it
 
@@ -290,7 +440,11 @@ leave `sources` out; the site still shows under "Sites contacted".
 ## Checklist
 
 ```
-- [ ] Tool is read only (no writes, sends, exports) and declares "readOnly": true
+- [ ] A read tool only reads (no writes, sends, exports) and declares "readOnly": true;
+      anything that changes data is a write tool ("readOnly": false)
+- [ ] Write tool: stricter inputSchema (types, maxLength, maxItems, descriptions, no default),
+      change keyed by ketrics.requestor.agentCallId with create-if-absent, own id on direct calls,
+      sdk-backend >= 0.27.0, CLI >= 0.18.0
 - [ ] name is lowercase_with_underscores and describes the data
 - [ ] handler is exported from src/index.ts, listed in functions, and does not start with _
 - [ ] action is a declared capability; users who may see this data hold it through a role
