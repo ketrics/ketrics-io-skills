@@ -106,7 +106,7 @@ The `documentdb`, `volume`, `parameter` and `connection` entries above declare n
 | `entry` | Yes | Path to the built backend bundle (relative to `backend/`) |
 | `include` | Yes | Glob patterns for files to include in deployment (at least one; the CLI rejects a config without it) |
 | `exclude` | No | Glob patterns for files to exclude |
-| `resources` | No | Declares the DocumentDB, Volume, Secret, Parameter and Connection resources the app uses. Each binds to an environment variable, declared or derived (see below) |
+| `resources` | No | Declares the DocumentDB, Volume, Secret, Parameter and Connection resources the app uses, and the other applications it invokes. Each binds to an environment variable, declared or derived (see below) |
 | `scopes` | No | Data scopes an administrator can give a role a subset of values for, as `{ code, name, description?, values: { parameter } }`. Max 5. The application must check them itself. See [Data scopes](#data-scopes) |
 
 ### What deploy does with this file
@@ -265,6 +265,7 @@ result would start with a digit, then append the kind's suffix.
 | `secret` | `stripe-key` | `STRIPE_KEY_SECRET` |
 | `parameter` | `billing-config` | `BILLING_CONFIG_PARAMETER` |
 | `connection` | `main-db` | `MAIN_DB_CONNECTION` |
+| `application` | `accounting` | `ACCOUNTING_APPLICATION` |
 
 A derived name needs **no** entry in `environment` — it is implicit, and it is created and made
 mandatory exactly like a declared one. Name a variable explicitly only when you want something the
@@ -276,7 +277,7 @@ Whichever form you use, the pattern in handlers is the same:
 1. Declare the resource under its kind, with or without an explicit `environmentVariable`.
 2. In handlers, read the code via `ketrics.environment["VAR_NAME"]` — never a string literal.
 
-Resource kinds: `documentdb`, `volume`, `secret`, `parameter`, and `connection`. An unknown
+Resource kinds: `documentdb`, `volume`, `secret`, `parameter`, `connection`, and `application`. An unknown
 kind is rejected by name on deploy, not ignored.
 
 **DocumentDB**: NoSQL document stores.
@@ -367,19 +368,37 @@ const db = await ketrics.Database.connect(ketrics.environment["MAIN_DB_CONNECTIO
 Ketrics-managed databases need no separate kind: they are reached through a connection record like
 any other.
 
+**Application**: another Ketrics application this one invokes. Needs CLI >= 0.22.0.
+
+```json
+"resources": {
+  "application": [
+    { "code": "accounting", "description": "Creates the accounting entries" }
+  ]
+}
+```
+
+```typescript
+const accounting = await ketrics.Applications.connect(ketrics.environment["ACCOUNTING_APPLICATION"]);
+```
+
+The picker lists the tenant's other applications, and the generated application role gets
+`application:InvokeFunction` on every function of the picked one. To move an app that already keeps
+the code in its own variable, leave that variable in `environment` and name it in
+`environmentVariable`: the stored value is kept.
+
 #### `resources` entry, or plain `environment` entry?
 
 Both end up as environment variables the handler reads. The only question is whether the platform
 has a resource to pick.
 
 **Use a `resources` entry when the value is the code of a Ketrics-managed resource** — there are
-five kinds: `documentdb`, `volume`, `secret`, `parameter`, `connection`. Declaring it makes the
+six kinds: `documentdb`, `volume`, `secret`, `parameter`, `connection`, `application`. Declaring it makes the
 Application form render a resource picker, so an admin chooses from the resources that exist
 instead of typing a code from memory, and deploy seeds the matching grant on the application role.
 
 **Use a plain `environment` entry for everything else** — API base URLs, thresholds, feature
-flags, recipient lists, and the codes of anything the platform does not model as a resource
-(another application's code for cross-app invocation, for instance).
+flags and recipient lists.
 
 ```json
 "environment": [
@@ -387,7 +406,7 @@ flags, recipient lists, and the codes of anything the platform does not model as
 ]
 ```
 
-**The rule: if the value names a platform object of one of the five kinds, it is a `resources`
+**The rule: if the value names a platform object of one of the six kinds, it is a `resources`
 entry; if it is a plain value the app just needs, it is an `environment` entry.**
 
 > **SQL data connections changed sides.** They used to be the standard example of a platform
@@ -565,7 +584,7 @@ The app's declared variables are every entry in `environment` **plus** every var
 So declare only what the app actually reads. An unused declaration is a permanent empty row in
 someone else's portal.
 
-**All resource codes belong in environment variables.** DocumentDB, Volume, Secret, Parameter and Connection codes must never be hardcoded in source — declare each resource (or an `environment` entry, for anything that is not one of the five kinds) and read the value from `ketrics.environment` in handler code (see "Resource declarations" above).
+**All resource codes belong in environment variables.** DocumentDB, Volume, Secret, Parameter, Connection and application codes must never be hardcoded in source — declare each resource (or an `environment` entry, for anything that is not one of the six kinds) and read the value from `ketrics.environment` in handler code (see "Resource declarations" above).
 
 Common variables to declare for your app:
 
@@ -576,7 +595,7 @@ Common variables to declare for your app:
 | `*_SECRET` / `*_KEY` | String | Secret resource code (one env var per Secret) |
 | `*_PARAMETER` | String | Parameter resource code (one env var per Parameter) |
 | `*_CONNECTION` | String | SQL data connection code (one env var per Connection) |
-| `*_APP_CODE` | String | Application code for cross-app invocation |
+| `*_APPLICATION` | String | Code of another application, for cross-app invocation (one env var per application) |
 | Custom variables | String | App-specific configuration (API keys, feature flags, ...) |
 
 ## GitHub Actions deployment
@@ -586,7 +605,7 @@ Common variables to declare for your app:
 > `engines` field still allows old Node, and installs that. The ancient CLI then builds a ZIP with
 > no `ketrics.config.json` in it and **reports a successful deploy**, so the app silently keeps its
 > previous actions, roles and declared variables while CI stays green. Three things together
-> prevent it: `node-version: 24`, a version range (`@^0.21`), and an `.npmrc` with
+> prevent it: `node-version: 24`, a version range (`@^0.22`), and an `.npmrc` with
 > `engine-strict=true` so an engine mismatch becomes an error instead of a silent downgrade.
 >
 > **The range must reach 0.15.** Deploy uploads are encrypted with the organization's own KMS key,
@@ -630,7 +649,7 @@ jobs:
 
       # Install Ketrics CLI — ALWAYS pin. Unpinned silently installs 0.1.0 on old Node.
       # 0.15.0 or newer: deploy uploads are encrypted with the tenant's own KMS key.
-      - run: npm install -g @ketrics/ketrics-cli@^0.21
+      - run: npm install -g @ketrics/ketrics-cli@^0.22
 
       # Generate .env file (only KETRICS_TOKEN is a secret)
       - name: Generate .env file
@@ -731,7 +750,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 |---------|---------|---------|
 | `@ketrics/sdk-backend` | 0.30.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0; `requestor.scopeKey` (dependent scopes) needs >= 0.29.0; the `PLATFORM_LIST` requestor type (lists from a function) needs >= 0.30.0 |
 | `@ketrics/sdk-frontend` | ^0.5.0 | Frontend auth manager (dependency) |
-| `@ketrics/ketrics-cli` | `^0.21` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`) |
+| `@ketrics/ketrics-cli` | `^0.22` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`); `application` resources need >= 0.22.0 (pin `@^0.22`) |
 
 ## Deployment checklist
 
@@ -761,7 +780,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] Environment variable values filled in the Ketrics dashboard after first deploy
 - [ ] KETRICS_TOKEN secret set in GitHub repo settings
 - [ ] GitHub Actions workflow file in .github/workflows/deploy.yml
-- [ ] Workflow pins the CLI (@^0.21 — deploys need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0; ^0.14 never reaches it), uses node-version 24, and the repo has .npmrc with engine-strict=true
+- [ ] Workflow pins the CLI (@^0.22 — deploys need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0, application resources 0.22.0; ^0.14 never reaches it), uses node-version 24, and the repo has .npmrc with engine-strict=true
 - [ ] Every browser upload PUTs with the uploadHeaders its getUploadUrl handler returned (Content-Type + encryption headers), unchanged
 - [ ] After deploying, confirm the app's actions/roles/variables actually changed — a 0.1.0 CLI
       reports success while shipping a ZIP with no config in it
