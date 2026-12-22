@@ -83,7 +83,7 @@ Common environment variables:
 - `*_PARAMETER` — Parameter resource code (one env var per Parameter)
 - `*_CONNECTION` — SQL data connection code (one env var per Connection)
 - `DB_CONNECTIONS` — JSON array of `{code, name}` when the app offers a connection dropdown
-- `*_APP_CODE` — application code for cross-app invocation
+- `*_APPLICATION` — code of another application, for cross-app invocation (one env var per application)
 
 ### Environment variable, or Parameter?
 
@@ -1298,7 +1298,7 @@ Invoke handlers in other Ketrics applications (cross-app communication).
 ```typescript
 import { ApplicationInvokeResult } from "@ketrics/sdk-backend";
 
-const appCode = ketrics.environment["OTHER_APP_CODE"];
+const appCode = ketrics.environment["ACCOUNTING_APPLICATION"];
 const app = await ketrics.Applications.connect(appCode);
 
 try {
@@ -1309,16 +1309,16 @@ try {
   if (err instanceof ketrics.Applications.TimeoutError) {
     // exceeded the invoke timeout (30 s, or less if the caller's own deadline is nearer)
   } else if (err instanceof ketrics.Applications.PermissionDeniedError) {
-    // the requestor lacks application:InvokeFunction on that function
+    // this app's role lacks application:InvokeFunction on that function
   } else if (err instanceof ketrics.Applications.InvocationError) {
     // the target function threw
   }
 }
 ```
 
-`connect` throws `ketrics.Applications.NotFoundError` or `NotDeployedError`, and exposes `app.code`, `app.name` and `app.applicationId`. Permission is checked per function, through the requestor's roles. In the target the call arrives with `ketrics.requestor.isCrossApp === true` and `sourceApplicationCode` set.
+`connect` throws `ketrics.Applications.NotFoundError` or `NotDeployedError`, and exposes `app.code`, `app.name` and `app.applicationId`. Permission is checked per function, through the calling app's application role; what the user may do inside the target is decided by the user's own roles there. In the target the call arrives with `ketrics.requestor.isCrossApp === true` and `sourceApplicationCode` set.
 
-Store app codes in environment variables so they can be configured per-tenant without code changes.
+Declare each application you call under `resources.application` in `ketrics.config.json` (see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md)): the admin picks the real one from a list, and the generated application role gets `application:InvokeFunction` on it.
 
 ## ketrics.http
 
