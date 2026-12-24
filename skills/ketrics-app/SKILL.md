@@ -72,8 +72,8 @@ version:
 2. **`roles` = jobs** — name them after what someone does, and compose capabilities into them.
 3. **New capability only when a guard needs it.** If only the audience changes, add a role.
 4. **`resources` vs `environment`** — the code of any Ketrics-managed resource is a `resources`
-   entry, and there are six kinds: `documentdb`, `volume`, `secret`, `parameter`, `connection`
-   (SQL data connections included) and `application` (another app this one invokes). Only plain values — thresholds, URLs, flags — are
+   entry, and there are seven kinds: `documentdb`, `volume`, `secret`, `parameter`, `connection`
+   (SQL data connections included), `application` (another app this one invokes) and `model` (an AI model it calls). Only plain values — thresholds, URLs, flags — are
    `environment` entries.
 
 ```json
@@ -113,8 +113,8 @@ version:
 - `functions` lists every exported handler name, including background handlers prefixed with `_`
 - `roles` declares the roles to create; every action a role lists must be declared in `actions`.
   Without `roles`, no per-user application roles are created at all
-- `resources` declares the Ketrics-managed resources the app needs, under six kinds:
-  `documentdb`, `volume`, `secret`, `parameter`, `connection`, `application` (another app this one
+- `resources` declares the Ketrics-managed resources the app needs, under seven kinds:
+  `documentdb`, `volume`, `secret`, `parameter`, `connection`, `model` (an AI model for `ketrics.AI`), `application` (another app this one
   invokes; CLI >= 0.22.0). Each binds to an environment
   variable — named explicitly, or derived (`app-data` → `APP_DATA_DOCDB`,
   `billing-config` → `BILLING_CONFIG_PARAMETER`) — and deploy seeds the matching grant on the
@@ -245,7 +245,7 @@ ketrics deploy --env .env
 **Never install the CLI unpinned.** `npm install -g @ketrics/ketrics-cli` on Node older than 24
 silently resolves back to `0.1.0`, which ships a ZIP with no `ketrics.config.json` in it and still
 **reports success** — the app keeps its old actions, roles and variables while CI stays green. In
-CI, pin `@0.23.0` (the first version that deploys from GitHub without a token), build in a separate job
+CI, pin `@0.24.0` (deploying from GitHub without a token needs 0.23.0 or newer), build in a separate job
 from the one that deploys, set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
 
 ## Backend file organization
@@ -644,7 +644,7 @@ const items = result.items.filter((item) => {
 - [ ] If users will ask questions about the app's data: read-only agentTools per AGENT_TOOLS.md
       (handler listed in functions, requirePermission + input validation, plain cell values)
 - [ ] If the app declares scopes: every data read or write calls `ketrics.requestor.can()` with the values it touches (BACKEND_REFERENCE.md, Data scopes)
-- [ ] Set up GitHub Actions deploy workflow — two jobs, CLI pinned (@0.23.0), node-version 24, .npmrc with
+- [ ] Set up GitHub Actions deploy workflow — two jobs, CLI pinned (@0.24.0), node-version 24, .npmrc with
       engine-strict=true
 - [ ] Configure environment variables in Ketrics dashboard
 - [ ] After the first deploy, confirm the app's actions/roles/variables actually changed
