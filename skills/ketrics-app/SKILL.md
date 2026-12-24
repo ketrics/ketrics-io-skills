@@ -644,7 +644,7 @@ const items = result.items.filter((item) => {
 - [ ] If users will ask questions about the app's data: read-only agentTools per AGENT_TOOLS.md
       (handler listed in functions, requirePermission + input validation, plain cell values)
 - [ ] If the app declares scopes: every data read or write calls `ketrics.requestor.can()` with the values it touches (BACKEND_REFERENCE.md, Data scopes)
-- [ ] Set up GitHub Actions deploy workflow — CLI pinned (@^0.22), node-version 24, .npmrc with
+- [ ] Set up GitHub Actions deploy workflow — two jobs, CLI pinned (@0.23.0), node-version 24, .npmrc with
       engine-strict=true
 - [ ] Configure environment variables in Ketrics dashboard
 - [ ] After the first deploy, confirm the app's actions/roles/variables actually changed
