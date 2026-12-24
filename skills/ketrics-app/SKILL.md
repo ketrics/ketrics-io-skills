@@ -245,8 +245,8 @@ ketrics deploy --env .env
 **Never install the CLI unpinned.** `npm install -g @ketrics/ketrics-cli` on Node older than 24
 silently resolves back to `0.1.0`, which ships a ZIP with no `ketrics.config.json` in it and still
 **reports success** — the app keeps its old actions, roles and variables while CI stays green. In
-CI, pin `@^0.22` (deploy uploads are encrypted with the organization's own key and need 0.15.0;
-`^0.14` stays below it), set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
+CI, pin `@0.23.0` (the first version that deploys from GitHub without a token), build in a separate job
+from the one that deploys, set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
 
 ## Backend file organization
 
