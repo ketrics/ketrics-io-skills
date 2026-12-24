@@ -605,7 +605,7 @@ Common variables to declare for your app:
 > `engines` field still allows old Node, and installs that. The ancient CLI then builds a ZIP with
 > no `ketrics.config.json` in it and **reports a successful deploy**, so the app silently keeps its
 > previous actions, roles and declared variables while CI stays green. Three things together
-> prevent it: `node-version: 24`, a version range (`@^0.22`), and an `.npmrc` with
+> prevent it: `node-version: 24`, a pinned version (`@0.23.0` in CI), and an `.npmrc` with
 > `engine-strict=true` so an engine mismatch becomes an error instead of a silent downgrade.
 >
 > **The range must reach 0.15.** Deploy uploads are encrypted with the organization's own KMS key,
@@ -618,9 +618,34 @@ Common variables to declare for your app:
 engine-strict=true
 ```
 
+### Connect the repository
+
+The workflow has no `KETRICS_TOKEN`. GitHub signs an identity for each run (OIDC), and Ketrics accepts it only from the repository, branch and workflow file connected to the application.
+
+1. In the portal, open the application > **Deployment tokens** > **GitHub deploys** > **Connect repository**.
+2. Enter the repository (`owner/name`), the branch that deploys and the workflow file name (`deploy.yml`). If you also enter a GitHub environment, the deploy job must use it.
+3. Add the two repository variables below.
+
+An application can have up to 10 connections, for example one per branch. A connection keeps working while the person who created it is active in the organization; otherwise reconnect the repository in the portal. Renaming the workflow file or changing the branch needs a new connection.
+
+The one-click setup in the portal does all of this.
+
+| Name | Type | Where to set | Description |
+|------|------|-------------|-------------|
+| `KETRICS_TENANT_ID` | Variable | GitHub repo > Settings > Variables | Your tenant UUID |
+| `KETRICS_APPLICATION_ID` | Variable | GitHub repo > Settings > Variables | Your application UUID |
+
 ### `.github/workflows/deploy.yml`
 
 ```yaml
+# Deploys this application to Ketrics without a stored token: GitHub signs an
+# identity for the run, and Ketrics accepts it when this repository, branch and
+# workflow file are connected to the application (portal: the application >
+# Deployment tokens > GitHub deploys).
+#
+# The two jobs are the protection, keep them apart:
+#   build   runs npm packages, and cannot deploy
+#   deploy  can deploy, and runs nothing from this application's packages
 name: Deploy to Ketrics
 
 on:
@@ -628,65 +653,135 @@ on:
   push:
     branches: [main]
     paths:
-      - 'backend/**'
-      - 'frontend/**'
-      - 'ketrics.config.json'
+      - "backend/**"
+      - "frontend/**"
+      - "ketrics.config.json"
+      - ".github/workflows/deploy.yml"
 
 env:
   KETRICS_API_URL: https://api.ketrics.io/api/v1
   KETRICS_RUNTIME_URL: https://runtime.ketrics.io
+  # Not secrets. Settings > Secrets and variables > Actions > Variables
+  KETRICS_TENANT_ID: ${{ vars.KETRICS_TENANT_ID }}
+  KETRICS_APPLICATION_ID: ${{ vars.KETRICS_APPLICATION_ID }}
+
+# Nothing by default; each job asks for what it needs
+permissions: {}
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment: prod
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
 
-      # Install Ketrics CLI — ALWAYS pin. Unpinned silently installs 0.1.0 on old Node.
-      # 0.15.0 or newer: deploy uploads are encrypted with the tenant's own KMS key.
-      - run: npm install -g @ketrics/ketrics-cli@^0.22
-
-      # Generate .env file (only KETRICS_TOKEN is a secret)
-      - name: Generate .env file
-        run: |
-          cat <<EOF > .env
-          KETRICS_API_URL=$KETRICS_API_URL
-          KETRICS_RUNTIME_URL=$KETRICS_RUNTIME_URL
-          KETRICS_TENANT_ID=${{ vars.KETRICS_TENANT_ID }}
-          KETRICS_APPLICATION_ID=${{ vars.KETRICS_APPLICATION_ID }}
-          KETRICS_TOKEN=${{ secrets.KETRICS_TOKEN }}
-          EOF
-
-      # Backend: install + build
       - run: npm ci
         working-directory: backend
       - run: npm run build
         working-directory: backend
 
-      # Frontend: install + build
       - run: npm ci
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
 
-      # Deploy
-      - run: ketrics deploy --env .env
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            backend/dist
+            frontend/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    # A manual run from another branch only builds
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # An exact version, with install scripts off: this job can deploy.
+      # 0.23.0 is the first CLI that signs in with GitHub's identity.
+      - run: npm install -g --ignore-scripts @ketrics/ketrics-cli@0.23.0
+
+      # Unpacked outside the repository, so the build job can only hand over
+      # the two dist folders and not replace other files here.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+      - run: |
+          mv "$RUNNER_TEMP/dist/backend/dist" backend/dist
+          mv "$RUNNER_TEMP/dist/frontend/dist" frontend/dist
+
+      - run: ketrics deploy --prebuilt
 ```
 
-### Required secrets and variables
+- **`build` runs npm packages and cannot deploy.** Packages run code during `npm ci` and the build, so this job has no `id-token: write` and no secret.
+- **`deploy` can deploy and never runs the application's packages.** It installs only the CLI, at an exact version with `--ignore-scripts`, and `ketrics deploy --prebuilt` uploads the `dist` folders without building.
+- **Commit `package-lock.json`** in `backend/` and `frontend/`; `npm ci` fails without it.
+- **Pin actions to a commit SHA**, not to a tag that can move.
 
-| Name | Type | Where to set | Description |
-|------|------|-------------|-------------|
-| `KETRICS_TOKEN` | Secret | GitHub repo > Settings > Secrets | API token from Ketrics dashboard |
-| `KETRICS_TENANT_ID` | Variable | GitHub repo > Settings > Variables | Your tenant UUID |
-| `KETRICS_APPLICATION_ID` | Variable | GitHub repo > Settings > Variables | Your application UUID |
+### Moving from a token
 
-Use `vars.*` for non-secret values (Tenant ID, Application ID) and `secrets.*` only for the API token.
+A repository that still uses the `KETRICS_TOKEN` secret keeps working. To move it: connect the repository in the portal, replace the workflow with the one above, run it once, and then delete the secret and revoke the token.
+
+### Other CI systems
+
+GitLab, Bitbucket, Jenkins and others deploy with a deployment token (portal: the application > **Deployment tokens**). Keep the same two jobs, and make `KETRICS_TOKEN` readable **only by the deploy job**. In GitLab, mask and protect the variable and limit it to the `production` environment:
+
+```yaml
+stages: [build, deploy]
+
+build:
+  stage: build
+  image: node:24
+  script:
+    - (cd backend && npm ci && npm run build)
+    - (cd frontend && npm ci && npm run build)
+  artifacts:
+    paths: [backend/dist, frontend/dist]
+    expire_in: 1 day
+
+deploy:
+  stage: deploy
+  image: node:24
+  environment: production
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    KETRICS_API_URL: https://api.ketrics.io/api/v1
+    KETRICS_TENANT_ID: <tenant id>
+    KETRICS_APPLICATION_ID: <application id>
+  script:
+    - npm install -g --ignore-scripts @ketrics/ketrics-cli@0.23.0
+    - ketrics deploy --prebuilt
+```
 
 ## Manual deployment
 
@@ -737,7 +832,7 @@ prints a note. Rules for the README's content: [SKILL.md → README (required)](
 | `ketrics create <app-name> [-t template]` | New app from a template (Blank, HelloWorld...), including `CLAUDE.md`, `.claude/` and `tests/` |
 | `ketrics validate [-c config] [-e .env]` | Checks `ketrics.config.json` and the `.env` without building; run it before every deploy |
 | `ketrics build` | Builds frontend and backend only |
-| `ketrics deploy [-e .env] [--dry-run]` | Build and deploy; `--dry-run` shows what would upload |
+| `ketrics deploy [-e .env] [--prebuilt] [--dry-run]` | Build and deploy; `--prebuilt` uploads the existing `dist` folders without building (CI); `--dry-run` shows what would upload |
 | `ketrics run tests/test.<fn>.json [-e .env] [-v]` | Sends the request in a JSON file (`endpoint`, `method`, `headers`, `body.payload`, with `{{tenantId}}`, `{{applicationId}}`, `{{token}}` filled from the `.env`) to call one deployed function; needs `KETRICS_AUTH_TOKEN` (a user access token) and `KETRICS_RUNTIME_URL` in the `.env`; the templates ship one `tests/test.*.json` per handler |
 | `ketrics skills [--project]` | Installs this skill into `~/.claude/skills` (or `./.claude/skills`) |
 | `ketrics update [--check]` | Updates the CLI |
@@ -750,7 +845,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 |---------|---------|---------|
 | `@ketrics/sdk-backend` | 0.30.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0; `requestor.scopeKey` (dependent scopes) needs >= 0.29.0; the `PLATFORM_LIST` requestor type (lists from a function) needs >= 0.30.0 |
 | `@ketrics/sdk-frontend` | ^0.5.0 | Frontend auth manager (dependency) |
-| `@ketrics/ketrics-cli` | `^0.22` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`); `application` resources need >= 0.22.0 (pin `@^0.22`) |
+| `@ketrics/ketrics-cli` | `0.23.0` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`); `application` resources need >= 0.22.0 (pin `@^0.22`); deploys from GitHub without a token and `--prebuilt` need >= 0.23.0 |
 
 ## Deployment checklist
 
@@ -776,11 +871,12 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] Backend builds successfully: cd backend && npm run build
 - [ ] Backend type-checks: cd backend && npx tsc --noEmit (catches typo'd permissions)
 - [ ] Frontend builds successfully: cd frontend && npm run build
-- [ ] .env file has all required variables (or GitHub secrets configured)
+- [ ] Local deploy: .env file has all required variables
 - [ ] Environment variable values filled in the Ketrics dashboard after first deploy
-- [ ] KETRICS_TOKEN secret set in GitHub repo settings
-- [ ] GitHub Actions workflow file in .github/workflows/deploy.yml
-- [ ] Workflow pins the CLI (@^0.22 — deploys need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0, application resources 0.22.0; ^0.14 never reaches it), uses node-version 24, and the repo has .npmrc with engine-strict=true
+- [ ] GitHub: repository connected in the portal (application > Deployment tokens > GitHub deploys), no KETRICS_TOKEN secret
+- [ ] backend/package-lock.json and frontend/package-lock.json committed
+- [ ] .github/workflows/deploy.yml builds in one job and deploys from another; only the deploy job has id-token: write
+- [ ] Workflow pins the CLI (@0.23.0 — deploys without a token need 0.23.0, uploads need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0, application resources 0.22.0), uses node-version 24, and the repo has .npmrc with engine-strict=true
 - [ ] Every browser upload PUTs with the uploadHeaders its getUploadUrl handler returned (Content-Type + encryption headers), unchanged
 - [ ] After deploying, confirm the app's actions/roles/variables actually changed — a 0.1.0 CLI
       reports success while shipping a ZIP with no config in it

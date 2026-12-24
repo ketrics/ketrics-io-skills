@@ -245,8 +245,8 @@ ketrics deploy --env .env
 **Never install the CLI unpinned.** `npm install -g @ketrics/ketrics-cli` on Node older than 24
 silently resolves back to `0.1.0`, which ships a ZIP with no `ketrics.config.json` in it and still
 **reports success** — the app keeps its old actions, roles and variables while CI stays green. In
-CI, pin `@^0.22` (deploy uploads are encrypted with the organization's own key and need 0.15.0;
-`^0.14` stays below it), set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
+CI, pin `@0.23.0` (the first version that deploys from GitHub without a token), build in a separate job
+from the one that deploys, set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
 
 ## Backend file organization
 
@@ -644,7 +644,7 @@ const items = result.items.filter((item) => {
 - [ ] If users will ask questions about the app's data: read-only agentTools per AGENT_TOOLS.md
       (handler listed in functions, requirePermission + input validation, plain cell values)
 - [ ] If the app declares scopes: every data read or write calls `ketrics.requestor.can()` with the values it touches (BACKEND_REFERENCE.md, Data scopes)
-- [ ] Set up GitHub Actions deploy workflow — CLI pinned (@^0.22), node-version 24, .npmrc with
+- [ ] Set up GitHub Actions deploy workflow — two jobs, CLI pinned (@0.23.0), node-version 24, .npmrc with
       engine-strict=true
 - [ ] Configure environment variables in Ketrics dashboard
 - [ ] After the first deploy, confirm the app's actions/roles/variables actually changed
