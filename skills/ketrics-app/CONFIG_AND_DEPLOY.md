@@ -622,7 +622,7 @@ engine-strict=true
 
 The workflow has no `KETRICS_TOKEN`. GitHub signs an identity for each run (OIDC), and Ketrics accepts it only from the repository, branch and workflow file connected to the application.
 
-1. In the portal, open the application > **Deployment tokens** > **GitHub deploys** > **Connect repository**.
+1. In the portal, open the application > **Deployment** > **GitHub deploys** > **Connect repository**.
 2. Enter the repository (`owner/name`), the branch that deploys and the workflow file name (`deploy.yml`). If you also enter a GitHub environment, the deploy job must use it.
 3. Add the two repository variables below.
 
@@ -641,7 +641,7 @@ The one-click setup in the portal does all of this.
 # Deploys this application to Ketrics without a stored token: GitHub signs an
 # identity for the run, and Ketrics accepts it when this repository, branch and
 # workflow file are connected to the application (portal: the application >
-# Deployment tokens > GitHub deploys).
+# Deployment > GitHub deploys).
 #
 # The two jobs are the protection, keep them apart:
 #   build   runs npm packages, and cannot deploy
@@ -753,7 +753,7 @@ A repository that still uses the `KETRICS_TOKEN` secret keeps working. To move i
 
 ### Other CI systems
 
-GitLab, Bitbucket, Jenkins and others deploy with a deployment token (portal: the application > **Deployment tokens**). Keep the same two jobs, and make `KETRICS_TOKEN` readable **only by the deploy job**. In GitLab, mask and protect the variable and limit it to the `production` environment:
+GitLab, Bitbucket, Jenkins and others deploy with a deployment token (portal: the application > **Deployment**). Keep the same two jobs, and make `KETRICS_TOKEN` readable **only by the deploy job**. In GitLab, mask and protect the variable and limit it to the `production` environment:
 
 ```yaml
 stages: [build, deploy]
@@ -873,7 +873,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] Frontend builds successfully: cd frontend && npm run build
 - [ ] Local deploy: .env file has all required variables
 - [ ] Environment variable values filled in the Ketrics dashboard after first deploy
-- [ ] GitHub: repository connected in the portal (application > Deployment tokens > GitHub deploys), no KETRICS_TOKEN secret
+- [ ] GitHub: repository connected in the portal (application > Deployment > GitHub deploys), no KETRICS_TOKEN secret
 - [ ] backend/package-lock.json and frontend/package-lock.json committed
 - [ ] .github/workflows/deploy.yml builds in one job and deploys from another; only the deploy job has id-token: write
 - [ ] Workflow pins the CLI (@0.23.0 — deploys without a token need 0.23.0, uploads need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0, application resources 0.22.0), uses node-version 24, and the repo has .npmrc with engine-strict=true
