@@ -84,6 +84,7 @@ Common environment variables:
 - `*_CONNECTION` — SQL data connection code (one env var per Connection)
 - `DB_CONNECTIONS` — JSON array of `{code, name}` when the app offers a connection dropdown
 - `*_APPLICATION` — code of another application, for cross-app invocation (one env var per application)
+- `*_MODEL` — alias of an AI model, for `ketrics.AI` (one env var per use)
 
 ### Environment variable, or Parameter?
 
@@ -1499,7 +1500,7 @@ Chat completions with Anthropic models (AWS Bedrock). Requires `@ketrics/sdk-bac
 
 ```typescript
 const res = await ketrics.AI.chat({
-  model: ketrics.AI.Models.SONNET_5_5, // default "haiku"
+  model: ketrics.environment["ANSWERS_MODEL"], // declared under resources.model; without it "haiku" is used
   systemPrompt: "Answer in one sentence.",
   messages: [{ role: "user", content: question }],
   maxTokens: 512, // default 1024, max 4096
@@ -1510,10 +1511,12 @@ res.model; // alias used
 res.stopReason; // string
 ```
 
+**Never hardcode the model.** Declare each use under `resources.model` in `ketrics.config.json` (CLI >= 0.24.0, see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md)): the admin picks the model from a list, and the generated application role grants `ai:InvokeModel` on that model only. Check that the variable is set before calling: an unset one falls back to `haiku`, which the role may not grant.
+
 Aliases (`ketrics.AI.Models`): `haiku` (`HAIKU`), `sonnet` (`SONNET`), `opus` (`OPUS`), `haiku-5.5` (`HAIKU_5_5`), `sonnet-5.5` (`SONNET_5_5`), `opus-5.5` (`OPUS_5_5`); any other value throws `InvalidRequestError` (`sonnet-4.5` was removed in 0.20.0). `chat` is stateless: send the whole conversation each call, alternating `user`/`assistant`.
 
 - **Limits:** at most 20 messages; text `content` non-empty and at most 50,000 characters; `systemPrompt` up to 10,000 characters. `temperature` (0-1, default 0.7) is **ignored by the `*-5.5` aliases**, which reject sampling parameters. On the `*-5.5` aliases thinking counts toward `maxTokens`: leave headroom, a reply cut short ends with `stopReason: "max_tokens"`.
-- **Access:** the tenant plan must include AI, the app's role must grant `ai:InvokeModel` for the alias (resource `ai:<alias>`), the tenant may restrict which aliases are allowed, calls are rate limited per plan, and tokens count against a monthly tenant quota. The call counts toward the handler's execution timeout.
+- **Access:** the tenant plan must include AI, the app's role must grant `ai:InvokeModel` for the alias (resource `ai:<alias>`), the organization may limit which aliases its applications use (Settings, AI models for applications; all until it does), calls are rate limited per plan, and tokens count against a monthly tenant quota. The call counts toward the handler's execution timeout.
 - **Errors** (`ketrics.AI.*`): `FeatureDisabledError`, `AccessDeniedError` (`.model`), `RateLimitError` (`.retryAfter`), `QuotaExceededError` (`.limit`, `.remaining`), `InvalidRequestError` (`.reason`, `.code`), `ModelError`. Show the user a plain message for the first four; never retry `QuotaExceededError`.
 
 ### Files as context
