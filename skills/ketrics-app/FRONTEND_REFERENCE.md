@@ -285,7 +285,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     "preview": "vite preview"
   },
   "dependencies": {
-    "@ketrics/sdk-frontend": "^0.5.0",
+    "@ketrics/sdk-frontend": "^0.7.0",
     "lucide-react": "^0.400.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
@@ -366,6 +366,7 @@ import { Plus, Trash2, Edit, Search, ChevronDown, Loader2 } from "lucide-react";
 | `ChevronDown` / `ChevronUp` | `lucide-react` | Expand / collapse toggles             |
 | `ArrowLeft`                 | `lucide-react` | Back navigation                       |
 | `Settings`                  | `lucide-react` | Configuration views                   |
+| `Bell` / `BellRing`         | `lucide-react` | Notifications switch, off / on        |
 | `Eye` / `EyeOff`            | `lucide-react` | Visibility toggles                    |
 | `Filter`                    | `lucide-react` | Filter controls                       |
 
@@ -723,7 +724,8 @@ The app header uses a fixed 56px bar with title on the left and configuration co
 
 - `.app-header`: flex container with `space-between`, white background, bottom border
 - `.app-header-left`: app title (`<h1>`)
-- `.app-header-right`: empresa selector, settings button (role-gated), user name, and — always last,
+- `.app-header-right`: empresa selector, settings button (role-gated), user name, the
+  [notifications switch](#notifications-switch--required-when-the-app-notifies) if the app notifies, and — always last,
   for every user — the ⓘ help button that opens the user guide (see
   [In-app user guide](#in-app-user-guide-guía-de-uso--required))
 
@@ -777,6 +779,142 @@ The app header uses a fixed 56px bar with title on the left and configuration co
   color: #1a1a1a;
 }
 ```
+
+## Notifications switch — required when the app notifies
+
+An app that sends notifications has a button in its header with which each user turns them on or off
+for themselves. The backend half (preference handlers, `notifySubscribers`, the message's link) is in
+[BACKEND_REFERENCE.md → ketrics.Messages](BACKEND_REFERENCE.md#every-app-that-notifies-a-switch-and-a-link--required).
+
+- **Icon and text, in the app's language.** Off: `Bell` and an invitation that says what arrives
+  ("Notify me of orders", "Avisarme de pedidos"). On: `BellRing`, in blue, and the state
+  ("Notifications on", "Avisos activados").
+- **In `.app-header-right`, before the refresh and ⓘ buttons**, on every view. On a phone only the icon
+  shows; the text stays for screen readers.
+- **Shown once the preference is known**, so it never flashes the wrong state, and only to users who
+  can read the app's data.
+- **It shows what the backend answered**, not what was clicked: on an error it keeps its state and the
+  app shows the error.
+- **The user guide explains it**: what is notified, and that notifications on the phone or with the
+  portal closed are also turned on per device in the user's Ketrics profile.
+
+```tsx
+import { Bell, BellRing } from "lucide-react";
+
+const [notifications, setNotifications] = useState<boolean | null>(null); // null = not known yet
+const [savingNotifications, setSavingNotifications] = useState(false);
+
+useEffect(() => {
+  apiClient.run("getNotificationPreference")
+    .then(({ result }: any) => setNotifications(result.enabled))
+    .catch(() => {}); // no read permission, or a failed read: no button
+}, []);
+
+const toggleNotifications = async () => {
+  setSavingNotifications(true);
+  try {
+    const { result } = (await apiClient.run("setNotificationPreference", { enabled: !notifications })) as {
+      result: { enabled: boolean };
+    };
+    setNotifications(result.enabled);
+  } catch (err) {
+    setError(err instanceof Error ? err.message : "Could not save the change");
+  } finally {
+    setSavingNotifications(false);
+  }
+};
+
+{notifications !== null && (
+  <button
+    type="button"
+    className="btn-notifications"
+    aria-pressed={notifications}
+    onClick={() => void toggleNotifications()}
+    disabled={savingNotifications}
+    title={notifications ? "Stop receiving order notifications" : "Get a notification when an order arrives"}
+  >
+    {notifications ? <BellRing size={18} aria-hidden="true" /> : <Bell size={18} aria-hidden="true" />}
+    <span>{notifications ? "Notifications on" : "Notify me of orders"}</span>
+  </button>
+)}
+```
+
+```css
+.btn-notifications {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: #555;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.btn-notifications:hover { background: #f3f4f6; }
+.btn-notifications:disabled { opacity: 0.5; cursor: default; }
+.btn-notifications[aria-pressed="true"] { color: #1d4ed8; }
+@media (max-width: 640px) {
+  .btn-notifications { gap: 0; }
+  .btn-notifications span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+```
+
+Mock handlers, so the button works in development:
+
+```typescript
+let notificationsEnabled = false;
+// in handlers:
+getNotificationPreference: () => ({ enabled: notificationsEnabled }),
+setNotificationPreference: (payload: unknown) => {
+  notificationsEnabled = (payload as { enabled: boolean }).enabled;
+  return { enabled: notificationsEnabled };
+},
+```
+
+### Opening the app from a notification
+
+The message's button opens `/app/launch/<application id>?view=orders&id=…` in the portal, in another
+tab. The app runs in an iframe, so it reads those parameters with the SDK's `getLaunchParams()`, not
+from its own `window.location`. Export the reader next to `apiClient` in `services/index.ts`:
+
+```typescript
+// services/index.ts — above createClient(), which runs while the module loads
+let readLaunchParams = (): Record<string, string> =>
+  Object.fromEntries(new URLSearchParams(window.location.search)); // dev: no portal around the app
+
+// in createClient(), after `await auth.initAutoRefresh(...)`:
+readLaunchParams = () => auth.getLaunchParams() ?? {};
+
+// at the end of the file:
+export const getLaunchParams = () => readLaunchParams();
+```
+
+```typescript
+// App.tsx — with the views of "Multi-view pattern"; useState reads them once, on the first render
+const [initial] = useState(getLaunchParams);
+const [view, setView] = useState<View>(initial.view === "detail" && initial.id ? "detail" : "list");
+const [selectedId, setSelectedId] = useState<string | null>(initial.id ?? null);
+```
+
+- **Treat them as user input**: anyone can write a link. Accept only known values, and fall back to the
+  home view for the rest.
+- **A record that is gone or not allowed** gets a clear message and a way back to the list, never a
+  blank page: messages outlive the records they talk about.
+- **Test every link the backend sends**: open the app with those parameters and check that it shows
+  that record or that filter. In development, `http://localhost:5173/?view=detail&id=1` does it.
+- To keep the address current while the user moves (reload, sharing), call `auth.setLaunchParams({...})`
+  (sdk-frontend >= 0.7.0) with the complete set when the view changes.
 
 ## In-app user guide ("Guía de uso") — required
 
