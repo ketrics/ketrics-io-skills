@@ -981,31 +981,147 @@ const exportData = async (payload: { data: Record<string, unknown>[] }) => {
 
 Send notifications to users in the tenant.
 
+### Every app that notifies: a switch and a link — required
+
+An app that sends any notification ships both of these with the first one it sends:
+
+1. **A switch in the app's header** with which each user turns the app's notifications on or off
+   for themselves. Off until the user turns it on. The button is in
+   [FRONTEND_REFERENCE.md → Notifications switch](FRONTEND_REFERENCE.md#notifications-switch--required-when-the-app-notifies).
+2. **An `actionUrl` on every message.** The portal shows it as the message's "View details" button.
+   It opens the app on the exact record or filtered list the message talks about, not on its home
+   page.
+
+Keep the preference and the sending in one file, and send only through `notifySubscribers`. A direct
+`ketrics.Messages.*` call elsewhere skips the user's choice.
+
 ```typescript
-// Bulk send to specific users
+// backend/src/notifications.ts
+import { getDocDbCode } from "./helpers";
+import { requirePermission } from "./permissions";
+
+const SUBSCRIBERS = "NOTIFICATION_SUBSCRIBERS"; // pk; sk = userId. The item exists = switched on
+const MAX_RECIPIENTS = 500; // sendBulk limit
+
+function currentUserId(): string {
+  const { userId } = ketrics.requestor;
+  if (!userId) throw new Error("Notifications are only for users");
+  return userId;
+}
+
+export const getNotificationPreference = async (): Promise<{ enabled: boolean }> => {
+  requirePermission("read");
+  const docdb = await ketrics.DocumentDb.connect(getDocDbCode());
+  return { enabled: Boolean(await docdb.get(SUBSCRIBERS, currentUserId())) };
+};
+
+export const setNotificationPreference = async (payload: { enabled: boolean }): Promise<{ enabled: boolean }> => {
+  requirePermission("read");
+  const userId = currentUserId(); // always the caller, never an id from the payload
+  if (typeof payload?.enabled !== "boolean") throw new Error("enabled must be true or false");
+  const docdb = await ketrics.DocumentDb.connect(getDocDbCode());
+  if (payload.enabled) await docdb.put(SUBSCRIBERS, userId, { userId, since: new Date().toISOString() });
+  else await docdb.delete(SUBSCRIBERS, userId);
+  return { enabled: payload.enabled };
+};
+
+interface AppNotification {
+  type: string;
+  subject: string;
+  body: string;
+  /** Launch parameters that open what the message talks about, e.g. { view: "orders", id: orderId } */
+  params: Record<string, string>;
+  priority?: "LOW" | "MEDIUM" | "HIGH";
+  /** Only these users, when they have notifications on. Omit it for everyone who does. */
+  userIds?: string[];
+}
+
+/** Never throws: the work it reports is already saved. Always await it. */
+export async function notifySubscribers({ params, userIds, ...message }: AppNotification): Promise<void> {
+  try {
+    const docdb = await ketrics.DocumentDb.connect(getDocDbCode());
+    const recipients: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await docdb.list(SUBSCRIBERS, { limit: 1000, cursor });
+      recipients.push(...page.items.map((item) => item.userId as string));
+      cursor = page.cursor;
+    } while (cursor);
+
+    const chosen = userIds ? recipients.filter((id) => userIds.includes(id)) : recipients;
+    const actionUrl = `/app/launch/${ketrics.application.id}?${new URLSearchParams(params)}`;
+    for (let i = 0; i < chosen.length; i += MAX_RECIPIENTS) {
+      const { failed } = await ketrics.Messages.sendBulk({
+        ...message,
+        userIds: chosen.slice(i, i + MAX_RECIPIENTS),
+        actionUrl,
+      });
+      if (failed) ketrics.console.error(`${failed} notifications were not sent`);
+    }
+  } catch (err) {
+    ketrics.console.error(`Could not send notifications: ${(err as Error)?.name}`);
+  }
+}
+```
+
+```typescript
+await notifySubscribers({
+  type: "ORDER_RECEIVED",
+  subject: "New order received",
+  body: "It adds up to 100 kg. Open it to see the detail.",
+  params: { view: "orders", id: order.id },
+});
+```
+
+Export both handlers from `index.ts` and list them in `functions`; `notifySubscribers` is internal, so
+do neither with it.
+
+Rules for `actionUrl`:
+
+- **A path that starts with `/app/launch/${ketrics.application.id}`**, never a full `https://` address:
+  the organization's host is not known to the app, and a click on a desktop or phone notification only
+  follows a path (with a full address it opens the inbox).
+- **The portal opens it, in another browser tab**, so the user keeps the page where the message
+  arrived. The app sets nothing for that, and must not add its own link or button to `body`.
+- **One record: its id. Several: the filter that shows them** (`{ view: "orders", status: "new" }`).
+  The frontend must read those parameters when it opens; see
+  [FRONTEND_REFERENCE.md → Opening the app from a notification](FRONTEND_REFERENCE.md#opening-the-app-from-a-notification).
+- **Ids and filters only**, never names, amounts, tokens or other personal data: addresses stay in
+  browser history. Keys use letters, digits, `_`, `.` and `-`, do not start with `ketrics`, and the
+  whole query is at most 2,000 characters.
+
+Write `subject` and `body` in the app's language. They can show on a locked phone, so leave personal
+data out; the link leads to it. The link grants nothing: the handlers check permissions as always.
+
+### Send methods
+
+`notifySubscribers` uses `sendBulk`. These are the three methods the SDK has:
+
+```typescript
+// Bulk send to specific users (at most 500)
 await ketrics.Messages.sendBulk({
   userIds: ["user-id-1", "user-id-2"],
   type: "CUSTOM_EVENT_TYPE",
   subject: "Notification subject",
   body: "**Markdown** content is supported in the body.",
   priority: "MEDIUM", // "LOW" | "MEDIUM" | "HIGH"
+  actionUrl: `/app/launch/${ketrics.application.id}?view=items&status=new`,
 });
-```
 
-### Send to a single user
-
-```typescript
+// A single user
 await ketrics.Messages.send({
   userId: ketrics.requestor.userId!,
-  type: "notification",
+  type: "TASK_COMPLETED",
   subject: "Task completed",
   body: `Your task **${taskName}** has finished successfully.`,
+  actionUrl: `/app/launch/${ketrics.application.id}?view=tasks&id=${taskId}`,
 });
 ```
 
-Use `send()` for targeted notifications (e.g., background job completion). Use `sendBulk()` for multi-user notifications.
-
 ### Send to a group
+
+A group send reaches every member, whatever they chose in the switch, so an app does not use it for
+its own notifications.
 
 ```typescript
 const out = await ketrics.Messages.sendToGroup({
@@ -1013,6 +1129,7 @@ const out = await ketrics.Messages.sendToGroup({
   type: "TEAM_UPDATE",
   subject: "Close starts tomorrow",
   body: "Details...",
+  actionUrl: `/app/launch/${ketrics.application.id}?view=close`,
 });
 // out: { total, sent, failed, results: [{ messageId, userId, status: "sent" | "failed", error? }] }
 ```
@@ -1021,25 +1138,21 @@ const out = await ketrics.Messages.sendToGroup({
 
 ### Options (all three methods)
 
-`subject` max 200 characters, `body` max 10,000 (markdown). Optional: `priority` (`"LOW" | "MEDIUM" | "HIGH"`, default MEDIUM), `channels: { inbox?, push? }` (inbox is always on; `push: true` also alerts), `actionUrl` (deep link), `data` (custom `Record<string, unknown>` for the app), `expiresAt` (ISO timestamp). Bad input throws `ketrics.Messages.ValidationError`. `sendBulk` and `sendToGroup` do not throw for individual recipients: check `failed` and each `results[i].error`.
+`subject` max 200 characters, `body` max 10,000 (markdown). Optional: `priority` (`"LOW" | "MEDIUM" | "HIGH"`, default MEDIUM), `channels: { inbox?, push? }` (inbox is always on; `push: true` also alerts), `actionUrl` (the "View details" button; optional for the SDK, required by the rules above), `data` (custom `Record<string, unknown>` for the app), `expiresAt` (ISO timestamp). Bad input throws `ketrics.Messages.ValidationError`. `sendBulk` and `sendToGroup` do not throw for individual recipients: check `failed` and each `results[i].error`.
 
 ### Notification on share pattern
 
 ```typescript
 if (visibility === "shared" && Array.isArray(sharedWith) && sharedWith.length > 0) {
   const senderName = ketrics.requestor.name || ketrics.requestor.email;
-  try {
-    await ketrics.Messages.sendBulk({
-      userIds: sharedWith,
-      type: "RESOURCE_SHARED",
-      subject: `${senderName} shared a resource with you`,
-      body: `**${senderName}** shared **${resourceName}** with you.`,
-      priority: "MEDIUM",
-    });
-  } catch {
-    // Non-critical — don't fail the main operation
-    ketrics.console.error("Failed to send share notifications");
-  }
+  // Never throws, so it can't fail the main operation
+  await notifySubscribers({
+    userIds: sharedWith,
+    type: "RESOURCE_SHARED",
+    subject: `${senderName} shared a resource with you`,
+    body: `**${senderName}** shared **${resourceName}** with you.`,
+    params: { view: "resources", id: resourceId },
+  });
 }
 ```
 
@@ -1221,12 +1334,13 @@ const _syncMyBackgroundTask = async (payload: { entity: MyEntity; data: unknown 
     const updated = { ...entity, estado: "COMPLETED", updatedAt: new Date().toISOString() };
     await docdb.put(pk, sk, updated as unknown as Record<string, unknown>);
 
-    // Notify the user who triggered the job
-    ketrics.Messages.send({
-      userId: ketrics.requestor.userId!,
-      type: "notification",
+    // Notify the user who triggered the job, if they have notifications on
+    await notifySubscribers({
+      userIds: [ketrics.requestor.userId!],
+      type: "TASK_COMPLETED",
       subject: "Task completed",
-      body: `Operation finished successfully.`,
+      body: "The operation finished successfully.",
+      params: { view: "detail", id: entity.id },
     });
   } catch (err) {
     // Outer catch: set ERROR state so the entity doesn't stay in intermediate state
@@ -1241,11 +1355,12 @@ const _syncMyBackgroundTask = async (payload: { entity: MyEntity; data: unknown 
       await docdb.put(pk, sk, errorEntity as unknown as Record<string, unknown>);
     } catch {
       // If even error-write fails, notify the user as last resort
-      ketrics.Messages.send({
-        userId: ketrics.requestor.userId!,
-        type: "notification",
+      await notifySubscribers({
+        userIds: [ketrics.requestor.userId!],
+        type: "TASK_FAILED",
         subject: "Operation failed",
-        body: `Could not complete the operation.`,
+        body: "The operation could not be completed.",
+        params: { view: "detail", id: entity.id },
       });
     }
   }

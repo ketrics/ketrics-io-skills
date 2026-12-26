@@ -1,6 +1,6 @@
 ---
 name: ketrics-app
-description: Scaffolds and builds Ketrics tenant applications with backend handlers, frontend React UI, and platform SDK integrations. Use when creating a new Ketrics app, adding backend handlers, organizing or refactoring the backend into domain-oriented files (splitting a monolithic index.ts), setting up database connections, DocumentDB storage, Excel exports, PDF generation, AI chat, Volume file storage, messaging, comments, environment variables, shared configuration parameters, agent tools that Ketrics Agent ("Ask Ketrics") calls to answer questions (`agentTools`, read-only data functions, "MCP-style" tools), the in-app user guide ("guía de uso") every app ships behind an ⓘ header button, or deploying to the Ketrics platform.
+description: Scaffolds and builds Ketrics tenant applications with backend handlers, frontend React UI, and platform SDK integrations. Use when creating a new Ketrics app, adding backend handlers, organizing or refactoring the backend into domain-oriented files (splitting a monolithic index.ts), setting up database connections, DocumentDB storage, Excel exports, PDF generation, AI chat, Volume file storage, messaging, notifications to users (the per-user on/off switch and the link to the details that each one needs), comments, environment variables, shared configuration parameters, agent tools that Ketrics Agent ("Ask Ketrics") calls to answer questions (`agentTools`, read-only data functions, "MCP-style" tools), the in-app user guide ("guía de uso") every app ships behind an ⓘ header button, or deploying to the Ketrics platform.
 ---
 
 # Ketrics Application Builder
@@ -388,15 +388,29 @@ key's headers: a PUT that doesn't send `uploadHeaders` unchanged fails with
 
 ### Messages (notifications)
 
+An app that sends notifications **must** include two things:
+
+1. **A switch in its header**, in the app's language (`Bell` "Notify me of orders" / `BellRing`
+   "Notifications on"; in Spanish "Avisarme de pedidos" / "Avisos activados"), with which each user
+   decides whether to receive them. Off until the user turns it on; only those who did get messages.
+2. **An `actionUrl` on every message**: the "View details" button that opens the app, in another browser
+   tab, on the record or filtered list the message talks about. The frontend reads those parameters with
+   `getLaunchParams()`.
+
 ```typescript
 await ketrics.Messages.sendBulk({
-  userIds: ["user1", "user2"],
-  type: "CUSTOM_TYPE",
-  subject: "Subject line",
-  body: "**Markdown** body",
-  priority: "MEDIUM",
+  userIds: subscribedUserIds, // only users who turned the switch on
+  type: "ORDER_RECEIVED",
+  subject: "New order received",
+  body: "It adds up to 100 kg. Open it to see the detail.",
+  actionUrl: `/app/launch/${ketrics.application.id}?view=orders&id=${orderId}`, // a path, never https://
 });
 ```
+
+Copy the ready-made `notifySubscribers` helper and preference handlers from
+[BACKEND_REFERENCE.md → ketrics.Messages](BACKEND_REFERENCE.md#ketricsmessages), and the button and the
+link handling from
+[FRONTEND_REFERENCE.md → Notifications switch](FRONTEND_REFERENCE.md#notifications-switch--required-when-the-app-notifies).
 
 ### Users
 
@@ -630,6 +644,9 @@ const items = result.items.filter((item) => {
 - [ ] In-app user guide: ⓘ button last in the header (unconditional, aria-label "Ayuda") opening
       GuiaUsuarioDialog; content in utils/guia.ts; tests tie profiles to config roles and check the
       button isn't gated
+- [ ] If the app sends notifications: the per-user switch in the header (Bell / BellRing, in the app's
+      language, off by default), every send goes through notifySubscribers, and every message has an
+      actionUrl whose parameters open what it reports (each link tested)
 - [ ] Modals fit a phone: .modal-card max-height 100dvh (100vh fallback before it), header/footer
       flex-shrink 0, body min-height 0 + overflow-y auto; CSS regression test (modal-movil.test.ts);
       checked on a real phone with the longest modal — never trust App.css copied from an older app
