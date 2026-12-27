@@ -245,7 +245,7 @@ ketrics deploy --env .env
 **Never install the CLI unpinned.** `npm install -g @ketrics/ketrics-cli` on Node older than 24
 silently resolves back to `0.1.0`, which ships a ZIP with no `ketrics.config.json` in it and still
 **reports success** — the app keeps its old actions, roles and variables while CI stays green. In
-CI, pin `@0.24.0` (deploying from GitHub without a token needs 0.23.0 or newer), build in a separate job
+CI, pin `@0.25.0` (deploying from GitHub without a token needs 0.23.0 or newer), build in a separate job
 from the one that deploys, set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
 
 ## Backend file organization
@@ -493,6 +493,18 @@ through `ketrics.http`); return `sources: [{ title?, url }]` to add titled links
 data came from (sdk-backend >= 0.26.0). A tenant administrator installs each tool in Settings → Ketrics Agent. Full guide,
 rules and checklist: [AGENT_TOOLS.md](AGENT_TOOLS.md).
 
+### Webhooks (messages from other systems)
+
+When another system (WhatsApp, an online shop) must tell the app that something happened, declare a
+receiver in `webhooks` of `ketrics.config.json` (`code`, `name`, `function`, `signature`: `meta` or
+`standard`; CLI >= 0.25.0, sdk-backend >= 0.32.0). A tenant administrator then creates the webhook in
+the application's **Webhooks** tab, which gives the URL and keeps the sender's secret: never put the
+URL or the secret in the code. The platform checks the signature, answers the sender and runs the
+function, which receives a `WebhookEvent`. **A message can run more than once**, so save under a
+unique key; throw to be tried again. The function is private: the frontend, agent tools and jobs
+cannot call it. Webhooks are not on for every organization yet: tell the person to ask Ketrics
+support first. Full guide: [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md#webhooks).
+
 ## Common patterns
 
 ### Permission checking
@@ -661,7 +673,8 @@ const items = result.items.filter((item) => {
 - [ ] If users will ask questions about the app's data: read-only agentTools per AGENT_TOOLS.md
       (handler listed in functions, requirePermission + input validation, plain cell values)
 - [ ] If the app declares scopes: every data read or write calls `ketrics.requestor.can()` with the values it touches (BACKEND_REFERENCE.md, Data scopes)
-- [ ] Set up GitHub Actions deploy workflow — two jobs, CLI pinned (@0.24.0), node-version 24, .npmrc with
+- [ ] If the app declares webhooks: the function saves under a unique key, validates the content and is called by nothing else (BACKEND_REFERENCE.md, Webhooks)
+- [ ] Set up GitHub Actions deploy workflow — two jobs, CLI pinned (@0.25.0), node-version 24, .npmrc with
       engine-strict=true
 - [ ] Configure environment variables in Ketrics dashboard
 - [ ] After the first deploy, confirm the app's actions/roles/variables actually changed
