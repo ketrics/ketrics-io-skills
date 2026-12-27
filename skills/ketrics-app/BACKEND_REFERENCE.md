@@ -213,6 +213,7 @@ ketrics.requestor.applicationPermissions; // string[] — granted capabilities, 
 ketrics.requestor.type; // "USER" | "SERVICE_ACCOUNT"
 ketrics.requestor.isCrossApp; // true when reached through ketrics.Applications...invoke()
 ketrics.requestor.sourceApplicationCode; // calling app's code, only when isCrossApp
+ketrics.requestor.viaWebhook; // true when a webhook message started the run (sdk-backend >= 0.32.0)
 ```
 
 `userId` and `email` exist **only when `type` is `"USER"`**, so both are optional in the types (use `ketrics.requestor.userId!` only in handlers a user always calls). A service account carries `serviceAccountId` and `serviceAccountCode` instead. A handler that stores or compares an owner must decide what a service account (or a cross-app call) means: reject it, or key it by `serviceAccountId`.
@@ -1435,6 +1436,70 @@ try {
 `connect` throws `ketrics.Applications.NotFoundError` or `NotDeployedError`, and exposes `app.code`, `app.name` and `app.applicationId`. Permission is checked per function, through the calling app's application role; what the user may do inside the target is decided by the user's own roles there. In the target the call arrives with `ketrics.requestor.isCrossApp === true` and `sourceApplicationCode` set.
 
 Declare each application you call under `resources.application` in `ketrics.config.json` (see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md)): the admin picks the real one from a list, and the generated application role gets `application:InvokeFunction` on it.
+
+## Webhooks
+
+A function declared in `webhooks` of `ketrics.config.json` (see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md#webhooks)) runs when another system sends a message. Needs `@ketrics/sdk-backend` >= 0.32.0. The platform has already checked the signature, saved the message and answered the sender, so the function never answers the sender: what it returns is ignored.
+
+```typescript
+import type { WebhookEvent } from "@ketrics/sdk-backend";
+import { getMainDbConnectionCode } from "./helpers";
+import { requirePermission } from "./permissions";
+
+// Only the fields this app reads. All optional: the content comes from outside.
+interface WhatsappNotification {
+  entry?: {
+    changes?: {
+      value?: { messages?: { id?: string; from?: string; text?: { body?: string } }[] };
+    }[];
+  }[];
+}
+
+export const receiveWhatsappMessage = async (event: WebhookEvent<WhatsappNotification>) => {
+  requirePermission("write"); // the capability of the webhook's service account
+
+  const messages = (event.body?.entry ?? [])
+    .flatMap((entry) => entry.changes ?? [])
+    .flatMap((change) => change.value?.messages ?? []);
+  if (messages.length === 0) return; // delivery receipts and other notices
+
+  const db = await ketrics.Database.connect(getMainDbConnectionCode());
+  try {
+    for (const message of messages) {
+      if (!message.id || !message.from) continue;
+      // PostgreSQL. The primary key makes a second run harmless.
+      await db.execute(
+        "INSERT INTO messages (id, sender, body) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING",
+        [message.id, message.from, message.text?.body?.slice(0, 4096) ?? null],
+      );
+    }
+  } finally {
+    await db.close();
+  }
+};
+```
+
+| `WebhookEvent` field | Content |
+|---|---|
+| `webhook` | `{ id, code, name }`: which webhook received it. Use `id` to tell two shops apart |
+| `messageId` | Identifies the message, the same on every attempt |
+| `attempt` | 1 on the first attempt |
+| `receivedAt` | ISO 8601 |
+| `headers` | A short safe list, lowercase names; never the signature |
+| `body` | The parsed JSON, or `null` when it is not JSON |
+| `rawBody` | The text as received |
+
+Rules:
+
+- **Returning means done, throwing means try again**: up to 6 attempts over about 11 hours. Do not catch an error only to log it, or the message is lost. For content that will never be valid, log it (without the content) and return.
+- **A message can run more than once.** Save with a unique key in a SQL database, in one statement (`ON CONFLICT DO NOTHING`). Reading first and then writing is not enough, because two runs can both read "not there". Key by the sender's own id when one notification holds several items, as WhatsApp does; otherwise by `event.messageId`.
+- **Make other effects safe to repeat too.** Send a reply or an email only when the insert really added the row.
+- **Messages can arrive out of order.** Compare the sender's own timestamps before overwriting a newer state.
+- **A valid signature proves who sent the message, not that its content is safe.** Validate it, use query parameters, and never let an AI model take it as instructions: pass it as data, and never let it choose a tool, a recipient or a permission.
+- `ketrics.requestor` is the service account (`type: "SERVICE_ACCOUNT"`, `viaWebhook: true`). There is no `userId` or `email`.
+- The normal time limit of a function applies. For longer work, save first and then start a background job.
+- A message holds at most 256 KB. Media usually arrives as an id or a link to fetch.
+- Never log `body` or `rawBody`: they hold personal data.
 
 ## ketrics.http
 

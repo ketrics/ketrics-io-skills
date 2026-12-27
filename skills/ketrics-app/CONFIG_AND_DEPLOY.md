@@ -108,6 +108,7 @@ The `documentdb`, `volume`, `parameter` and `connection` entries above declare n
 | `exclude` | No | Glob patterns for files to exclude |
 | `resources` | No | Declares the DocumentDB, Volume, Secret, Parameter and Connection resources the app uses, and the other applications it invokes. Each binds to an environment variable, declared or derived (see below) |
 | `scopes` | No | Data scopes an administrator can give a role a subset of values for, as `{ code, name, description?, values: { parameter } }`. Max 5. The application must check them itself. See [Data scopes](#data-scopes) |
+| `webhooks` | No | Messages other systems may send to the app, as `{ code, name, description?, function, signature }`. Max 10. CLI >= 0.25.0. See [Webhooks](#webhooks) |
 
 ### What deploy does with this file
 
@@ -119,6 +120,7 @@ On `ketrics deploy` the CLI bundles `ketrics.config.json` into the deployment ZI
 - **`resources`** are persisted with every binding resolved — the platform fills in each entry's `environmentVariable`, deriving it when the config omitted one, so nothing downstream re-derives it.
 - **`functions`** are stored as metadata.
 - **`scopes`** replace the application's declared scopes on every deploy. A scope removed from the file is removed from the application on the next deploy.
+- **`webhooks`** replace the declared webhooks on every deploy. A webhook created from an entry that is gone keeps its messages without running them, until a version declares the entry again.
 
 The outcome is recorded on the deployment itself as `configSync` (`applied`, `skipped` or `failed`, with counts per kind and an `error` message when it failed), so a sync that fails is visible rather than silent; a failed sync does not fail the deployment. A deploy whose ZIP has no config is `skipped` (`no-config`) — the same silent failure as an old CLI.
 
@@ -514,6 +516,40 @@ A data scope is **not a database boundary**. It narrows what the application cho
 
 **A scope source is not secret.** Anyone who may assign roles can read the keys and labels of the parameter a scope uses. Never use a parameter with sensitive keys or labels as a scope source; use a parameter that holds only identifiers and names that the people assigning the role may see.
 
+### Webhooks
+
+A webhook lets another system run one function of the app by sending it a message. Needs CLI >= 0.25.0. Webhooks are not on for every organization yet: ask Ketrics support before building on them.
+
+```json
+"functions": ["listMessages", "receiveWhatsappMessage"],
+"webhooks": [
+  {
+    "code": "whatsapp-messages",
+    "name": "WhatsApp messages",
+    "description": "Saves each customer message.",
+    "function": "receiveWhatsappMessage",
+    "signature": "meta"
+  }
+]
+```
+
+| Key | Rule |
+|-----|------|
+| `code` | 1-50 lowercase letters, numbers and hyphens, starting with a letter or number; unique. Keep it stable: created webhooks refer to it |
+| `name` | 1-100 characters, shown to the administrator |
+| `description` | Optional, at most 500 characters |
+| `function` | An entry of `functions`. It cannot fill a data scope or be an agent tool's `handler` |
+| `signature` | `meta` (WhatsApp, Instagram, Messenger) or `standard` ([Standard Webhooks](https://www.standardwebhooks.com/)). Any other sender is not supported |
+
+Any other key is an error.
+
+- **The declaration opens no URL.** After the deploy, a full administrator creates the webhook in the application's **Webhooks** tab: picks the entry, names it, chooses the service account it runs as, saves the sender's secret and copies the URL to the other system. One entry can have several webhooks, for example one per shop.
+- **The service account needs a role in this app** with the capability the function checks. Declare a small role for it.
+- **Never put the URL or the secret in the code, a parameter or an environment variable.** Ketrics keeps the secret and checks the signature.
+- **The function is private**: a direct call gets `403 FUNCTION_INTERNAL_ONLY`. Do not reuse a function the frontend calls.
+
+How to write the function: [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md#webhooks).
+
 ## Backend build
 
 Uses esbuild to bundle the single `backend/src/index.ts` into `backend/dist/index.js`.
@@ -530,7 +566,7 @@ Uses esbuild to bundle the single `backend/src/index.ts` into `backend/dist/inde
     "clean": "rm -rf dist"
   },
   "devDependencies": {
-    "@ketrics/sdk-backend": "0.30.0",
+    "@ketrics/sdk-backend": "0.32.0",
     "@types/node": ">=24.0.0",
     "esbuild": "^0.27.2",
     "typescript": "^5.3.3"
@@ -628,7 +664,7 @@ Common variables to declare for your app:
 > `engines` field still allows old Node, and installs that. The ancient CLI then builds a ZIP with
 > no `ketrics.config.json` in it and **reports a successful deploy**, so the app silently keeps its
 > previous actions, roles and declared variables while CI stays green. Three things together
-> prevent it: `node-version: 24`, a pinned version (`@0.24.0` in CI), and an `.npmrc` with
+> prevent it: `node-version: 24`, a pinned version (`@0.25.0` in CI), and an `.npmrc` with
 > `engine-strict=true` so an engine mismatch becomes an error instead of a silent downgrade.
 >
 > **The range must reach 0.15.** Deploy uploads are encrypted with the organization's own KMS key,
@@ -750,7 +786,7 @@ jobs:
 
       # An exact version, with install scripts off: this job can deploy.
       # 0.23.0 is the first CLI that signs in with GitHub's identity.
-      - run: npm install -g --ignore-scripts @ketrics/ketrics-cli@0.24.0
+      - run: npm install -g --ignore-scripts @ketrics/ketrics-cli@0.25.0
 
       # Unpacked outside the repository, so the build job can only hand over
       # the two dist folders and not replace other files here.
@@ -802,7 +838,7 @@ deploy:
     KETRICS_TENANT_ID: <tenant id>
     KETRICS_APPLICATION_ID: <application id>
   script:
-    - npm install -g --ignore-scripts @ketrics/ketrics-cli@0.24.0
+    - npm install -g --ignore-scripts @ketrics/ketrics-cli@0.25.0
     - ketrics deploy --prebuilt
 ```
 
@@ -866,9 +902,9 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| `@ketrics/sdk-backend` | 0.30.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0; `requestor.scopeKey` (dependent scopes) needs >= 0.29.0; the `PLATFORM_LIST` requestor type (lists from a function) needs >= 0.30.0 |
+| `@ketrics/sdk-backend` | 0.32.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0; `requestor.scopeKey` (dependent scopes) needs >= 0.29.0; the `PLATFORM_LIST` requestor type (lists from a function) needs >= 0.30.0; `WebhookEvent` and `requestor.viaWebhook` need >= 0.32.0 |
 | `@ketrics/sdk-frontend` | ^0.7.0 | Frontend auth manager (dependency) |
-| `@ketrics/ketrics-cli` | `0.24.0` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`); `application` resources need >= 0.22.0 (pin `@^0.22`); deploys from GitHub without a token and `--prebuilt` need >= 0.23.0 |
+| `@ketrics/ketrics-cli` | `0.25.0` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`); `application` resources need >= 0.22.0 (pin `@^0.22`); deploys from GitHub without a token and `--prebuilt` need >= 0.23.0; `webhooks` need >= 0.25.0 (pin `@^0.25`) |
 
 ## Deployment checklist
 
@@ -884,6 +920,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] ketrics.config.json roles are named after jobs, and every role action is a declared action
 - [ ] ketrics.config.json functions list every backend handler export
 - [ ] If the app declares scopes: each scope's values.parameter names a resources.parameter entry, and every data read or write calls can() with the values it touches (see Data scopes)
+- [ ] If the app declares webhooks: each function is in functions, saves under a unique key and is called by nothing else (see Webhooks)
 - [ ] ketrics.config.json uses "environment" — the legacy "environmentVariables" key now FAILS the deploy
 - [ ] resources entries either omit environmentVariable (name is derived) or name one declared in environment
 - [ ] Every Ketrics-managed resource the app uses is declared under its kind — documentdb, volume,
@@ -899,7 +936,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] GitHub: repository connected in the portal (application > Deployment > GitHub deploys), no KETRICS_TOKEN secret
 - [ ] backend/package-lock.json and frontend/package-lock.json committed
 - [ ] .github/workflows/deploy.yml builds in one job and deploys from another; only the deploy job has id-token: write
-- [ ] Workflow pins the CLI (@0.24.0 — deploys without a token need 0.23.0, uploads need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0, application resources 0.22.0, model resources 0.24.0), uses node-version 24, and the repo has .npmrc with engine-strict=true
+- [ ] Workflow pins the CLI (@0.25.0 — deploys without a token need 0.23.0, uploads need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0, application resources 0.22.0, model resources 0.24.0, webhooks 0.25.0), uses node-version 24, and the repo has .npmrc with engine-strict=true
 - [ ] Every browser upload PUTs with the uploadHeaders its getUploadUrl handler returned (Content-Type + encryption headers), unchanged
 - [ ] After deploying, confirm the app's actions/roles/variables actually changed — a 0.1.0 CLI
       reports success while shipping a ZIP with no config in it
