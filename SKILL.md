@@ -266,7 +266,7 @@ const { url } = await volume.generateDownloadUrl(fileKey, {
 });
 ```
 
-**Always pass `responseContentDisposition: "attachment; ..."` when the frontend will trigger a download.** The frontend runs inside an iframe with a strict `frame-src` CSP (only `https://cdn.ketrics.io` is allowed). The S3 host that serves Volume URLs is *not* on that allowlist. Without `Content-Disposition: attachment`, the browser tries to navigate the iframe to S3 to render the file — CSP blocks it and nothing happens. With the header, the response is forced into a download flow that bypasses framing entirely. See `BACKEND_REFERENCE.md` for the `attachmentDisposition` helper (handles UTF-8 filenames per RFC 5987) and `FRONTEND_REFERENCE.md` for the anchor-click pattern that must use `target="_blank"` for the same reason (cross-origin `download` attribute is ignored, so the link must escape the iframe).
+**Always pass `responseContentDisposition: "attachment; ..."` when the frontend will trigger a download.** The frontend runs inside an iframe with a strict `frame-src` CSP (only `https://cdn.ketrics.ai` is allowed). The S3 host that serves Volume URLs is *not* on that allowlist. Without `Content-Disposition: attachment`, the browser tries to navigate the iframe to S3 to render the file — CSP blocks it and nothing happens. With the header, the response is forced into a download flow that bypasses framing entirely. See `BACKEND_REFERENCE.md` for the `attachmentDisposition` helper (handles UTF-8 filenames per RFC 5987) and `FRONTEND_REFERENCE.md` for the anchor-click pattern that must use `target="_blank"` for the same reason (cross-origin `download` attribute is ignored, so the link must escape the iframe).
 
 ### Messages (notifications)
 
