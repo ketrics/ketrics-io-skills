@@ -1,6 +1,6 @@
 # Ketrics IO Skills
 
-A collection of [Claude Code](https://docs.anthropic.com/en/docs/claude-code) skills for building applications on the [Ketrics IO](https://ketrics.io) platform.
+A collection of [Claude Code](https://docs.anthropic.com/en/docs/claude-code) skills for building applications on the [Ketrics IO](https://ketrics.ai) platform.
 
 ## What are Claude Code Skills?
 

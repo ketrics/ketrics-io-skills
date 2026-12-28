@@ -718,8 +718,8 @@ on:
       - ".github/workflows/deploy.yml"
 
 env:
-  KETRICS_API_URL: https://api.ketrics.io/api/v1
-  KETRICS_RUNTIME_URL: https://runtime.ketrics.io
+  KETRICS_API_URL: https://api.ketrics.ai/api/v1
+  KETRICS_RUNTIME_URL: https://runtime.ketrics.ai
   # Not secrets. Settings > Secrets and variables > Actions > Variables
   KETRICS_TENANT_ID: ${{ vars.KETRICS_TENANT_ID }}
   KETRICS_APPLICATION_ID: ${{ vars.KETRICS_APPLICATION_ID }}
@@ -834,7 +834,7 @@ deploy:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   variables:
-    KETRICS_API_URL: https://api.ketrics.io/api/v1
+    KETRICS_API_URL: https://api.ketrics.ai/api/v1
     KETRICS_TENANT_ID: <tenant id>
     KETRICS_APPLICATION_ID: <application id>
   script:
@@ -861,8 +861,8 @@ and reinstall before deploying anything.
 2. Create a `.env` file at the project root:
 
 ```
-KETRICS_API_URL=https://api.ketrics.io/api/v1
-KETRICS_RUNTIME_URL=https://runtime.ketrics.io
+KETRICS_API_URL=https://api.ketrics.ai/api/v1
+KETRICS_RUNTIME_URL=https://runtime.ketrics.ai
 KETRICS_TENANT_ID=<your-tenant-id>
 KETRICS_APPLICATION_ID=<your-application-id>
 KETRICS_TOKEN=<your-token>
