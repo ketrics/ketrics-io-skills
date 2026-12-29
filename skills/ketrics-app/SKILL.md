@@ -130,7 +130,7 @@ version:
 mkdir -p backend/src
 cd backend
 npm init -y
-npm install -D @ketrics/sdk-backend@0.20.0 esbuild typescript @types/node
+npm install -D @ketrics/sdk-backend@0.33.0 esbuild typescript @types/node
 ```
 
 **`backend/package.json` scripts:**
@@ -245,7 +245,7 @@ ketrics deploy --env .env
 **Never install the CLI unpinned.** `npm install -g @ketrics/ketrics-cli` on Node older than 24
 silently resolves back to `0.1.0`, which ships a ZIP with no `ketrics.config.json` in it and still
 **reports success** — the app keeps its old actions, roles and variables while CI stays green. In
-CI, pin `@0.25.0` (deploying from GitHub without a token needs 0.23.0 or newer), build in a separate job
+CI, pin `@0.25.1` (deploying from GitHub without a token needs 0.23.0 or newer), build in a separate job
 from the one that deploys, set `node-version: 24`, and add `.npmrc` with `engine-strict=true`.
 
 ## Backend file organization
@@ -466,10 +466,11 @@ await ketrics.http.delete(`https://api.example.com/users/${userId}`, { headers }
 
 ### Also available
 
-`ketrics.AI.chat` (Anthropic models, `*-5.5` aliases, PDF and image files as context), `ketrics.Pdf` (read/create/edit), `Excel.read` /
+`ketrics.AI.chat` (Anthropic models, PDF and image files as context), `ketrics.Pdf` (read/create/edit), `ketrics.Word` (create .docx, read text and tables), `Excel.read` /
 `toCsv`, `Messages.sendToGroup`, `Job.getStatus` / `Job.list`, `http.patch`, and the context objects
 `ketrics.tenant`, `ketrics.application` (`id`, `code`, `name`, `version?`, `deploymentId`) and
-`ketrics.runtime`. Details and examples: [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md).
+`ketrics.runtime` (its `requestId` matches the app's records with the platform's logs). `DocumentDb` also has `putMany` /
+`deleteMany` (up to 100 items a call). Details and examples: [BACKEND_REFERENCE.md](BACKEND_REFERENCE.md).
 
 Failures **throw** typed errors (`ketrics.<Module>.NotFoundError`, ...), never return `{ success: false }`.
 Handlers run in a sandbox: **30 s per call, no `require`, `process`, `fetch` or `eval`** — use
@@ -482,7 +483,8 @@ tenant portal, calls to answer users' questions with the app's data. Declare eac
 `agentTools` of `ketrics.config.json` (`name`, `handler`, `title`, `shortDescription`,
 `description`, `action`, `readOnly`, `inputSchema`). Most tools are read tools (`readOnly: true`).
 A write tool (`readOnly: false`) changes data: the agent only proposes it, the user confirms the
-exact input on a card, and the handler runs at most once, keyed by `ketrics.requestor.agentCallId`
+exact input on a card (from the Claude app it runs at once, if the organization turned that on), and
+the handler runs at most once, keyed by `ketrics.requestor.agentCallId`
 (sdk-backend >= 0.27.0, CLI >= 0.18.0). Marketplace apps publish tools the same way. Export a handler that returns
 `{ rows, columns? }` and is typed `AgentToolHandler` (`@ketrics/sdk-backend` >= 0.25.0; CLI >=
 0.17.0). The platform runs it as the chatting user, only for users holding the tool's `action`,
@@ -492,6 +494,14 @@ directly. Each answer lists its sources (app, tool, inputs, rows, sites the hand
 through `ketrics.http`); return `sources: [{ title?, url }]` to add titled links to the pages the
 data came from (sdk-backend >= 0.26.0). A tenant administrator installs each tool in Settings → Ketrics Agent. Full guide,
 rules and checklist: [AGENT_TOOLS.md](AGENT_TOOLS.md).
+
+### Calls from other systems (service account tokens)
+
+A system that can send an `Authorization` header calls the app's functions with a service account
+token (`ksat_`). The administrator creates it in the portal; the app declares nothing. The function runs
+with `requestor.type === "SERVICE_ACCOUNT"`, so there is no `userId`. Never put the token in the
+frontend or in the repository. URL, answer and errors:
+[BACKEND_REFERENCE.md → Calls from other systems](BACKEND_REFERENCE.md#calls-from-other-systems-service-account-tokens).
 
 ### Webhooks (messages from other systems)
 
@@ -644,7 +654,7 @@ const items = result.items.filter((item) => {
 - [ ] Write handler functions using ketrics.* global, co-located with related domain helpers, each
       guarded with requirePermission(...)
 - [ ] Every managed resource declared under its kind (documentdb / volume / secret / parameter /
-      connection) and its code read from ketrics.environment — never a string literal
+      connection / application / model) and its code read from ketrics.environment — never a string literal
 - [ ] Config shared with other apps lives in a Parameter, not copied into each app's environment;
       credentials live in a Secret, never in a Parameter
 - [ ] Background job handlers prefixed with _ and listed in the functions array
@@ -674,7 +684,7 @@ const items = result.items.filter((item) => {
       (handler listed in functions, requirePermission + input validation, plain cell values)
 - [ ] If the app declares scopes: every data read or write calls `ketrics.requestor.can()` with the values it touches (BACKEND_REFERENCE.md, Data scopes)
 - [ ] If the app declares webhooks: the function saves under a unique key, validates the content and is called by nothing else (BACKEND_REFERENCE.md, Webhooks)
-- [ ] Set up GitHub Actions deploy workflow — two jobs, CLI pinned (@0.25.0), node-version 24, .npmrc with
+- [ ] Set up GitHub Actions deploy workflow — two jobs, CLI pinned (@0.25.1), node-version 24, .npmrc with
       engine-strict=true
 - [ ] Configure environment variables in Ketrics dashboard
 - [ ] After the first deploy, confirm the app's actions/roles/variables actually changed

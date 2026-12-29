@@ -11,7 +11,8 @@ to Excel.
 A tool is either a **read tool** (`"readOnly": true`), which only reads, or a **write tool**
 (`"readOnly": false`), which changes data. A write tool never runs on the agent's own say-so: the
 agent proposes the call, the user confirms the exact values on a card, and only then does the
-platform run the handler, at most once. Most of this guide is about read tools; see
+platform run the handler, at most once. From the Claude app a write tool runs without that card; see
+[Write tools from Claude](#write-tools-from-claude). Most of this guide is about read tools; see
 [Write tools](#write-tools) for the differences.
 
 Requirements:
@@ -20,7 +21,7 @@ Requirements:
   `AgentToolColumn` types and `ketrics.requestor.viaAgent` / `agentTool`, **>= 0.26.0** for
   `sources` (the links shown under the answer, see [Sources](#sources-where-the-answer-came-from)),
   and **>= 0.27.0** for `ketrics.requestor.agentCallId` (write tools).
-- `@ketrics/ketrics-cli` **>= 0.17.0** (`@^0.17` in CI), or **>= 0.18.0** for an app with write
+- `@ketrics/ketrics-cli` **>= 0.17.0**, or **>= 0.18.0** for an app with write
   tools (their stricter `inputSchema` bounds). It validates `agentTools` with the same rules as
   the platform before it uploads anything. The deployment repeats the check.
 - Tenant-owned and marketplace applications declare tools the same way; see
@@ -284,13 +285,33 @@ create a record, update a status. The flow is always the same:
    crash, an invalid result after your handler ran). The platform **never retries** a write. If
    the user asks again, that is a **new proposal with a new `agentCallId`**.
 
-Every write needs a confirmation; no setting skips it. Write tools are off until Ketrics has
+In Ask Ketrics every write needs a confirmation; no setting skips it. Write tools are off until Ketrics has
 turned them on for the organization and the organization's administrator has switched them on
 and accepted the notice; then an administrator installs each write tool. A changed write tool
 always needs the administrator's approval again, whatever the app's auto-approve setting. A user
-can confirm at most 20 changes per hour, one at a time. **Claude (MCP) never sees write tools**:
-calls from Claude are read-only runs. While the gate is closed for an organization, installing a
+can confirm at most 20 changes per hour, one at a time. Claude
+follows other rules: see [Write tools from Claude](#write-tools-from-claude). While the gate is closed for an organization, installing a
 write tool is refused with `AGENT_TOOL_WRITE_PHASE_2`; the tool still deploys.
+
+### Write tools from Claude
+
+An organization can also let people use its tools from the Claude app (the Claude connection). A
+call to a **read tool** from there is a read-only run: SDK methods that write, send or start jobs are
+refused, and so is any SQL that is not a plain read. **Write tools** are offered there only when the
+organization turned that on separately, and then:
+
+- **Nobody confirms the change in Ketrics.** It is saved at once. Text that Claude read, such as an
+  email, can lead it to a wrong change, so validate as strictly as a form, and prefer tools that add
+  over tools that overwrite or delete.
+- `ketrics.requestor.agentChannel` is `"mcp"` (`"ask_ketrics"` in the portal's chat; if it is missing
+  while `viaAgent` is true, treat it as Ask Ketrics). **Store it with the record**, so people can
+  review what came from Claude. Never use it to decide what a user may do.
+- `agentCallId` is new for each call. The platform never retries one, and refuses the same user, tool
+  and input for 10 minutes.
+- If the handler throws, Claude is told that the change may or may not have been saved. For an
+  expected problem ("no company with that name"), roll back and return one row with `saved: false` and
+  the reason instead.
+- A person can make at most 60 changes per hour from Claude.
 
 ### Stricter `inputSchema`
 
@@ -444,7 +465,8 @@ A marketplace application declares tools, read and write, exactly as a tenant-ow
       anything that changes data is a write tool ("readOnly": false)
 - [ ] Write tool: stricter inputSchema (types, maxLength, maxItems, descriptions, no default),
       change keyed by ketrics.requestor.agentCallId with create-if-absent, own id on direct calls,
-      sdk-backend >= 0.27.0, CLI >= 0.18.0
+      sdk-backend >= 0.27.0, CLI >= 0.18.0; stores requestor.agentChannel; expected problems return
+      saved: false
 - [ ] name is lowercase_with_underscores and describes the data
 - [ ] handler is exported from src/index.ts, listed in functions, and does not start with _
 - [ ] action is a declared capability; users who may see this data hold it through a role
@@ -456,6 +478,6 @@ A marketplace application declares tools, read and write, exactly as a tenant-ow
 - [ ] Same row-level filtering as the app's UI; no secrets or internal ids
 - [ ] Data read from a public page or report: `sources` returns a titled link to it (sdk-backend >= 0.26.0),
       with no token, key or credentials in the URL
-- [ ] @ketrics/sdk-backend >= 0.25.0 (>= 0.26.0 with sources); CLI >= 0.17.0 (@^0.17 in CI)
+- [ ] @ketrics/sdk-backend >= 0.25.0 (>= 0.26.0 with sources); CLI >= 0.17.0
 - [ ] After deploy: configSync.counts.agentTools is right; an administrator installed the tools
 ```
