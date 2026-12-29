@@ -104,7 +104,7 @@ export function createMockClient() {
 
 - `import.meta.env.DEV` — Vite's built-in env flag for dev mode detection
 - `createAuthManager()` — Returns an auth manager that handles JWT tokens in the iframe context
-- `await auth.initAutoRefresh()` — Keeps the token fresh; `refreshBuffer: 60` means refresh 60s before expiry. **Always await it** (sdk-frontend >= 0.5.0): the token lives in memory and arrives by postMessage, so `getAccessToken()` is `null` until it resolves, and it rejects if the parent does not answer within `refreshTimeout` (default 5000 ms). Optional `onRefreshError` receives later refresh failures
+- `await auth.initAutoRefresh()` — Keeps the token fresh; `refreshBuffer: 60` means refresh 60s before expiry. **Always await it** (sdk-frontend >= 0.5.0): the token lives in memory and arrives by postMessage, so `getAccessToken()` is `null` until it resolves, and it rejects if the parent does not answer within `refreshTimeout` (default 5000 ms). Optional `onRefreshError` receives later refresh failures. Cmd/Ctrl+K inside the app opens the portal's command palette; pass `commandPaletteShortcut: false` if the app uses that shortcut itself
 - Dynamic import of mock client keeps mock code out of production builds
 - Handler names must match exactly between `apiClient.run("handlerName", ...)` and `backend/src/index.ts` exports
 

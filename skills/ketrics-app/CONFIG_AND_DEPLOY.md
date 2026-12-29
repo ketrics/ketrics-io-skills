@@ -566,7 +566,7 @@ Uses esbuild to bundle the single `backend/src/index.ts` into `backend/dist/inde
     "clean": "rm -rf dist"
   },
   "devDependencies": {
-    "@ketrics/sdk-backend": "0.32.0",
+    "@ketrics/sdk-backend": "0.33.0",
     "@types/node": ">=24.0.0",
     "esbuild": "^0.27.2",
     "typescript": "^5.3.3"
@@ -664,7 +664,7 @@ Common variables to declare for your app:
 > `engines` field still allows old Node, and installs that. The ancient CLI then builds a ZIP with
 > no `ketrics.config.json` in it and **reports a successful deploy**, so the app silently keeps its
 > previous actions, roles and declared variables while CI stays green. Three things together
-> prevent it: `node-version: 24`, a pinned version (`@0.25.0` in CI), and an `.npmrc` with
+> prevent it: `node-version: 24`, a pinned version (`@0.25.1` in CI), and an `.npmrc` with
 > `engine-strict=true` so an engine mismatch becomes an error instead of a silent downgrade.
 >
 > **The range must reach 0.15.** Deploy uploads are encrypted with the organization's own KMS key,
@@ -786,7 +786,7 @@ jobs:
 
       # An exact version, with install scripts off: this job can deploy.
       # 0.23.0 is the first CLI that signs in with GitHub's identity.
-      - run: npm install -g --ignore-scripts @ketrics/ketrics-cli@0.25.0
+      - run: npm install -g --ignore-scripts @ketrics/ketrics-cli@0.25.1
 
       # Unpacked outside the repository, so the build job can only hand over
       # the two dist folders and not replace other files here.
@@ -838,7 +838,7 @@ deploy:
     KETRICS_TENANT_ID: <tenant id>
     KETRICS_APPLICATION_ID: <application id>
   script:
-    - npm install -g --ignore-scripts @ketrics/ketrics-cli@0.25.0
+    - npm install -g --ignore-scripts @ketrics/ketrics-cli@0.25.1
     - ketrics deploy --prebuilt
 ```
 
@@ -902,9 +902,9 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| `@ketrics/sdk-backend` | 0.32.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0; `requestor.scopeKey` (dependent scopes) needs >= 0.29.0; the `PLATFORM_LIST` requestor type (lists from a function) needs >= 0.30.0; `WebhookEvent` and `requestor.viaWebhook` need >= 0.32.0 |
+| `@ketrics/sdk-backend` | 0.33.0 | Backend global types (devDependency). `ketrics.Parameter` needs >= 0.17.0; `PresignedUrl.headers` (upload URLs) needs >= 0.18.0; the `*-5.5` AI aliases need >= 0.19.0; file blocks in `AI.chat` need >= 0.20.0; agent tool types (`AgentToolResult`, `AgentToolHandler`, `requestor.viaAgent`) need >= 0.25.0; agent tool `sources` need >= 0.26.0; apps that use `requestor.grants`, `can()` or `hasAction()` need >= 0.28.0; `requestor.scopeKey` (dependent scopes) needs >= 0.29.0; the `PLATFORM_LIST` requestor type (lists from a function) needs >= 0.30.0; `WebhookEvent` and `requestor.viaWebhook` need >= 0.32.0; `ketrics.Word` needs >= 0.21.0; `requestor.agentChannel` needs >= 0.31.0; the `sonnet-5.6` alias needs >= 0.33.0 |
 | `@ketrics/sdk-frontend` | ^0.7.0 | Frontend auth manager (dependency) |
-| `@ketrics/ketrics-cli` | `0.25.0` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`); `application` resources need >= 0.22.0 (pin `@^0.22`); deploys from GitHub without a token and `--prebuilt` need >= 0.23.0; `webhooks` need >= 0.25.0 (pin `@^0.25`) |
+| `@ketrics/ketrics-cli` | `0.25.1` in CI, `@latest` by hand | CLI for deployment. **Never install unpinned** — see the warning above. Requires Node >= 24. Deploys need >= 0.15.0 (uploads encrypted with the tenant's key); `parameter` and `connection` resources need >= 0.14.0; `agentTools` are validated from 0.17.0 (pin `@^0.17` when the app declares them); `scopes` are validated from 0.19.0 (pin `@^0.19` when the app declares them); `dependsOn` from 0.20.0 and `values.function` from 0.21.0 (pin `@^0.21`); `application` resources need >= 0.22.0 (pin `@^0.22`); deploys from GitHub without a token and `--prebuilt` need >= 0.23.0; `webhooks` need >= 0.25.0 (pin `@^0.25`) |
 
 ## Deployment checklist
 
@@ -924,7 +924,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] ketrics.config.json uses "environment" — the legacy "environmentVariables" key now FAILS the deploy
 - [ ] resources entries either omit environmentVariable (name is derived) or name one declared in environment
 - [ ] Every Ketrics-managed resource the app uses is declared under its kind — documentdb, volume,
-      secret, parameter or connection (SQL data connections included); only plain values are
+      secret, parameter, connection (SQL data connections included), application or model; only plain values are
       environment entries
 - [ ] Secrets hold credentials; parameters hold shared, unencrypted JSON config — never the reverse
 - [ ] No DocumentDB / Volume / Secret / Parameter / Connection codes hardcoded in source
@@ -936,7 +936,7 @@ Templates also ship `.claude/agents/ketrics-implementer.md` (a sub-agent that im
 - [ ] GitHub: repository connected in the portal (application > Deployment > GitHub deploys), no KETRICS_TOKEN secret
 - [ ] backend/package-lock.json and frontend/package-lock.json committed
 - [ ] .github/workflows/deploy.yml builds in one job and deploys from another; only the deploy job has id-token: write
-- [ ] Workflow pins the CLI (@0.25.0 — deploys without a token need 0.23.0, uploads need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0, application resources 0.22.0, model resources 0.24.0, webhooks 0.25.0), uses node-version 24, and the repo has .npmrc with engine-strict=true
+- [ ] Workflow pins the CLI (@0.25.1 — deploys without a token need 0.23.0, uploads need 0.15.0, scopes need 0.19.0, dependent scopes 0.20.0, lists from a function 0.21.0, application resources 0.22.0, model resources 0.24.0, webhooks 0.25.0), uses node-version 24, and the repo has .npmrc with engine-strict=true
 - [ ] Every browser upload PUTs with the uploadHeaders its getUploadUrl handler returned (Content-Type + encryption headers), unchanged
 - [ ] After deploying, confirm the app's actions/roles/variables actually changed — a 0.1.0 CLI
       reports success while shipping a ZIP with no config in it

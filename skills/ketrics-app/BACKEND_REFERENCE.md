@@ -213,6 +213,7 @@ ketrics.requestor.applicationPermissions; // string[] — granted capabilities, 
 ketrics.requestor.type; // "USER" | "SERVICE_ACCOUNT"
 ketrics.requestor.isCrossApp; // true when reached through ketrics.Applications...invoke()
 ketrics.requestor.sourceApplicationCode; // calling app's code, only when isCrossApp
+ketrics.requestor.viaAgent; // true when Ketrics Agent or Claude called it as a tool, with agentTool and agentChannel ("ask_ketrics" | "mcp"); see AGENT_TOOLS.md
 ketrics.requestor.viaWebhook; // true when a webhook message started the run (sdk-backend >= 0.32.0)
 ```
 
@@ -687,6 +688,26 @@ const result = await docdb.query("status#active", {
 await docdb.delete(`USER#${userId}`, `ITEM#${itemId}`);
 ```
 
+### Write or delete many items
+
+```typescript
+const result = await docdb.putMany(
+  orders.map((order) => ({
+    pk: "ORDERS",
+    sk: `ORDER#${order.id}`,
+    item: order as unknown as Record<string, unknown>, // options: { indexKey, ttl } as in put()
+  })),
+);
+// { total, succeededCount, failedCount, succeeded: { pk, sk }[], failed: { pk, sk, code, message }[] }
+if (result.failedCount > 0) throw new Error(`${result.failedCount} orders were not saved`);
+
+await docdb.deleteMany([{ pk: "ORDERS", sk: "ORDER#1" }]); // same result
+```
+
+- 1 to 100 entries and at most 4 MB per call; send more in batches of 100.
+- **Not a transaction**: some items can be saved while others fail. Always check `failedCount`, and send only `failed` again.
+- An invalid entry or a repeated `pk` and `sk` throws `ValidationError`, and nothing is written.
+
 ### Key design patterns
 
 Design composite keys with prefixes for multi-entity storage in a single DocumentDB:
@@ -941,6 +962,8 @@ them reaches `uploadHeaders`.
 
 Requires `@ketrics/sdk-backend` >= 0.18.0 for `PresignedUrl.headers` in the types.
 
+**Upload limits.** `generateUploadUrl` throws `ContentTypeNotAllowedError` when the volume does not allow the key's extension. Size is enforced after the upload: the PUT still answers 200, but a file larger than `maxSize` or the volume's `maxFileSize` is deleted within seconds. Check `file.size` in the browser before uploading, and confirm from the backend with `getMetadata` or `exists`.
+
 ### Complete export pattern (Excel + Volume)
 
 ```typescript
@@ -1181,8 +1204,10 @@ ketrics.application.name; // string
 ketrics.application.version; // string | undefined
 ketrics.application.deploymentId; // current deployment
 ketrics.tenant; // { id, code, name }
-ketrics.runtime; // { nodeVersion, runtime: "ecs-fargate", region }
+ketrics.runtime; // { nodeVersion, runtime, executor, region, requestId, memoryMb, coldStart, environmentId }
 ```
+
+`ketrics.runtime.requestId` is the id of the call: the `requestId` of the response body and the `X-Request-Id` header, or the job's id in a background job. Store or log it to match the app's records with the platform's logs. The rest is for diagnostics only; never branch business logic on it.
 
 ## ketrics.console
 
@@ -1296,7 +1321,7 @@ const jobId = await ketrics.Job.runInBackground({
 });
 ```
 
-Optional `options`: `timeout` in ms (default 300000 = 5 min, max 900000 = 15 min) and `idempotencyKey` (a repeat call with the same key returns the existing job id instead of queuing a second job):
+Optional `options`: `timeout` in ms (default 300000 = 5 min, max 1800000 = 30 min, or up to 60 min where Ketrics turned on long jobs for the organization) and `idempotencyKey` (a repeat call with the same key returns the existing job id instead of queuing a second job):
 
 ```typescript
 const jobId = await ketrics.Job.runInBackground({
@@ -1436,6 +1461,26 @@ try {
 `connect` throws `ketrics.Applications.NotFoundError` or `NotDeployedError`, and exposes `app.code`, `app.name` and `app.applicationId`. Permission is checked per function, through the calling app's application role; what the user may do inside the target is decided by the user's own roles there. In the target the call arrives with `ketrics.requestor.isCrossApp === true` and `sourceApplicationCode` set.
 
 Declare each application you call under `resources.application` in `ketrics.config.json` (see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md)): the admin picks the real one from a list, and the generated application role gets `application:InvokeFunction` on it.
+
+## Calls from other systems (service account tokens)
+
+Another system that can set an `Authorization` header calls a function with a service account token. The app declares nothing: a full administrator creates a service account, gives it a role on the app, and creates the token in **Service accounts → Manage Tokens** (1 to 365 days, shown once), choosing the functions it may call.
+
+```bash
+curl -X POST \
+  "https://runtime.ketrics.ai/tenants/$TENANT_ID/applications/$APPLICATION_ID/functions/createOrder" \
+  -H "Authorization: Bearer $KETRICS_SERVICE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"payload": {"externalId": "PO-77", "quantity": 3}}'
+# { "success": true, "requestId": "…", "result": { … }, "executionTime": 84 }
+# or { "success": false, "requestId": "…", "error": { "code": "…", "message": "…" } }
+```
+
+- A call needs both the account's **role** (what `requirePermission` checks) and the function in the **token's list**. Otherwise 403: `PERMISSION_DENIED`, `TOKEN_APP_NOT_AUTHORIZED` or `TOKEN_FUNCTION_NOT_AUTHORIZED`. 401 means a wrong, expired or revoked token, or an inactive account. On 429 and 503, wait the seconds in `Retry-After`.
+- In the function `ketrics.requestor.type` is `"SERVICE_ACCOUNT"`, with `serviceAccountId` and `serviceAccountCode` and no `userId`. Record that account as the author.
+- **Validate the payload** like any outside input. A caller repeats a request after a lost answer: take an id from the caller and save under a unique key.
+- **The token lives on a server only**, in a secret store: never in the frontend, a mobile app or a repository.
+- For a sender that signs its messages and cannot set a header, such as WhatsApp, use a webhook, below. Between Ketrics apps, use `ketrics.Applications`.
 
 ## Webhooks
 
@@ -1693,9 +1738,9 @@ res.stopReason; // string
 
 **Never hardcode the model.** Declare each use under `resources.model` in `ketrics.config.json` (CLI >= 0.24.0, see [CONFIG_AND_DEPLOY.md](CONFIG_AND_DEPLOY.md)): the admin picks the model from a list, and the generated application role grants `ai:InvokeModel` on that model only. Check that the variable is set before calling: an unset one falls back to `haiku`, which the role may not grant.
 
-Aliases (`ketrics.AI.Models`): `haiku` (`HAIKU`), `sonnet` (`SONNET`), `opus` (`OPUS`), `haiku-5.5` (`HAIKU_5_5`), `sonnet-5.5` (`SONNET_5_5`), `opus-5.5` (`OPUS_5_5`); any other value throws `InvalidRequestError` (`sonnet-4.5` was removed in 0.20.0). `chat` is stateless: send the whole conversation each call, alternating `user`/`assistant`.
+Aliases (`ketrics.AI.Models`): `haiku` (`HAIKU`), `sonnet` (`SONNET`), `opus` (`OPUS`), `haiku-5.5` (`HAIKU_5_5`), `sonnet-5.5` (`SONNET_5_5`), `opus-5.5` (`OPUS_5_5`), `sonnet-5.6` (`SONNET_5_6`); any other value throws `InvalidRequestError` (`sonnet-4.5` was removed in 0.20.0). `chat` is stateless: send the whole conversation each call, alternating `user`/`assistant`.
 
-- **Limits:** at most 20 messages; text `content` non-empty and at most 50,000 characters; `systemPrompt` up to 10,000 characters. `temperature` (0-1, default 0.7) is **ignored by the `*-5.5` aliases**, which reject sampling parameters. On the `*-5.5` aliases thinking counts toward `maxTokens`: leave headroom, a reply cut short ends with `stopReason: "max_tokens"`.
+- **Limits:** at most 20 messages; text `content` non-empty and at most 50,000 characters; `systemPrompt` up to 10,000 characters. `temperature` (0-1, default 0.7) is **ignored by the `*-5.5` and `*-5.6` aliases**, which reject sampling parameters. On the `*-5.5` aliases thinking counts toward `maxTokens`: leave headroom, a reply cut short ends with `stopReason: "max_tokens"`.
 - **Access:** the tenant plan must include AI, the app's role must grant `ai:InvokeModel` for the alias (resource `ai:<alias>`), the organization may limit which aliases its applications use (Settings, AI models for applications; all until it does), calls are rate limited per plan, and tokens count against a monthly tenant quota. The call counts toward the handler's execution timeout.
 - **Errors** (`ketrics.AI.*`): `FeatureDisabledError`, `AccessDeniedError` (`.model`), `RateLimitError` (`.retryAfter`), `QuotaExceededError` (`.limit`, `.remaining`), `InvalidRequestError` (`.reason`, `.code`), `ModelError`. Show the user a plain message for the first four; never retry `QuotaExceededError`.
 
@@ -1770,6 +1815,61 @@ const buffer = await pdf.toBuffer(); // then volume.put(key, buffer)
 
 Coordinates are points from the bottom-left; colors are `rgb` values 0-1. `drawText` is async (`await` it); `drawRectangle`, `drawLine`, `drawCircle`, `drawImage` are sync. Pages: `getPage(i)`, `getPages()`, `getPageCount()`, `insertPage`, `removePage`, `copyPages(otherDoc, [indices])` (returns pages to insert). Metadata: `set/getTitle|Author|Subject|Keywords|Creator|Producer`. Input over 50 MB is refused. Errors: `ketrics.Pdf.ParseError`, `ketrics.Pdf.WriteError`.
 
+## ketrics.Word
+
+Create Word (.docx) documents and read the text and tables of existing ones (sdk-backend >= 0.21.0). It runs in the sandbox, like Excel and Pdf.
+
+```typescript
+const doc = ketrics.Word.create({
+  pageSize: "A4",
+  title: "Invoice 1042",
+  author: "Acme Billing",
+  font: "Calibri",
+  fontSize: 11,
+});
+
+doc
+  .setHeader("Acme Billing")
+  .setFooter("Page {page} of {pages}")
+  .addHeading("Invoice 1042", 1)
+  .addParagraph(
+    [
+      "Total due: ",
+      { text: "USD 1,250.00", bold: true, color: "B00020" },
+      " by 30 November.",
+    ],
+    { align: "left", spacingAfter: 12 },
+  )
+  .addList(["Design review", "Implementation", { text: "Support", italic: true }])
+  .addTable(
+    [
+      ["Item", "Hours", "Amount"],
+      ["Design", 4, 400],
+      ["Build", 12, 850],
+    ],
+    { headerRow: true, columnWidths: [3, 1, 1] },
+  )
+  .addImage(logoPng, { width: 160, height: 48, align: "right" })
+  .addPageBreak()
+  .addHeading("Terms", 2)
+  .addParagraph("Payment is due within 30 days.");
+
+const buffer = await doc.toBuffer();
+
+const volume = await ketrics.Volume.connect(ketrics.environment["EXPORTS_VOLUME"]);
+const key = `${ketrics.application.id}/invoice-1042.docx`;
+await volume.put(key, buffer, {
+  contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+});
+const link = await volume.generateDownloadUrl(key);
+```
+
+- Every `add...` and `set...` method returns the document, so calls chain; only `toBuffer()` is async. Content is a string, a run `{ text, bold?, italic?, underline?, strike?, size?, color?, font? }`, or an array mixing both.
+- `create` options: `pageSize` (`A4`, `Letter`, `Legal`, `A3`, `A5`), `orientation`, `margins` (points), `title`, `author`, `subject`, `font`, `fontSize`. `addList(items, { ordered: true })` numbers the list. Images are PNG or JPEG, and `width` and `height` are required.
+- `const { text, blocks, properties } = await ketrics.Word.read(file.content)`: `blocks` holds paragraphs (`{ type: "paragraph", text, style?, headingLevel?, listLevel? }`) and tables (`{ type: "table", rows }`) in order. Formatting, images, headers, footers and comments are not returned.
+- **Not supported:** editing or filling an existing .docx (read it, then build a new one), hyperlinks, a table of contents, merged cells, legacy `.doc`, and Word to PDF.
+- Input over 50 MB is refused. Errors: `ketrics.Word.ParseError`, `ketrics.Word.WriteError`.
+
 ## Error classes
 
 Every module groups its errors under its namespace, and each has `isError(err)` and `isErrorType(err, Class)` guards. Failures **throw**; branch on the class, not on message text.
@@ -1782,7 +1882,7 @@ Every module groups its errors under its namespace, and each has `isError(err)` 
 | `Secret` / `Parameter` | `NotFoundError`, `AccessDeniedError`, plus `DecryptionError`, `PayloadTooLargeError`, `ReservedContextKeyError` (Secret) and `InvalidJsonError` (Parameter) |
 | `Messages` | `ValidationError`, `GroupNotFoundError`, `PermissionDeniedError` |
 | `Job` | `NotFoundError`, `InvalidFunctionError`, `ExecutionError` |
-| `Excel` / `Pdf` | `ParseError`, `WriteError` |
+| `Excel` / `Pdf` / `Word` | `ParseError`, `WriteError` |
 | `Users` | `PermissionDeniedError` |
 | `Applications` | `NotFoundError`, `NotDeployedError`, `PermissionDeniedError`, `InvocationError`, `TimeoutError` |
 | `AI` | `FeatureDisabledError`, `AccessDeniedError`, `RateLimitError`, `QuotaExceededError`, `InvalidRequestError`, `ModelError` |
@@ -1803,7 +1903,7 @@ try {
 Handlers run in an isolated VM context. Available globals: `ketrics`, `console`, `module`, `exports`, `Buffer`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `crypto` (`randomUUID`, `subtle`, `getRandomValues`), `setTimeout`/`setInterval`/`setImmediate` (and their `clear*`), `queueMicrotask`.
 
 - **Not available:** `require`, `process`, `fetch`, `eval`, `new Function`, any Node API. Bundle pure-JS libraries with esbuild; use `ketrics.http` for network calls.
-- **30 s per call** by default (a cross-app `invoke` shares the caller's deadline). Longer work belongs in `ketrics.Job.runInBackground` (up to 15 min).
+- **30 s per call** by default (a cross-app `invoke` shares the caller's deadline). Longer work belongs in `ketrics.Job.runInBackground` (up to 30 min).
 - `ketrics.console` is the logger (CloudWatch, with tenant and app context); the global `console` is also wired to it.
 
 ## DocumentDB type casting pattern
